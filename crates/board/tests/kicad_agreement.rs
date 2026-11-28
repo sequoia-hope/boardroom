@@ -250,9 +250,13 @@ pub fn net_tie_board(extra: &str) -> Board {
 fn a_net_tie_joins_its_nets_as_kicad_allows_and_nothing_else() {
     // kicad-cli 9.0.8 finds no violation in the tie itself.
     assert!(check(&net_tie_board("")).is_empty(), "{:?}", check(&net_tie_board("")));
-    // A track of net A ending inside pad 2 (net B), touching the bar: KiCad finds nothing.
-    let b = net_tie_board(r#"(segment (start 10.5 12) (end 10.5 10) (width 0.2) (layer "F.Cu") (net 1) (uuid "aaaaaaaa-0000-4000-8000-000000000001"))"#);
+    // A track of net A into its own pad 1, touching the bar's end: KiCad finds nothing.
+    let b = net_tie_board(r#"(segment (start 4 10) (end 9.5 10) (width 0.1) (layer "F.Cu") (net 1) (uuid "aaaaaaaa-0000-4000-8000-000000000005"))"#);
     assert!(check(&b).is_empty(), "{:?}", check(&b));
+    // A track of net A ending inside pad 2 (net B): KiCad's short, where the track runs on to a
+    // pad of net A elsewhere. (Left loose, kicad-cli gives the track net B and finds nothing.)
+    let b = net_tie_board(r#"(segment (start 10.5 12) (end 10.5 10) (width 0.2) (layer "F.Cu") (net 1) (uuid "aaaaaaaa-0000-4000-8000-000000000001"))"#);
+    assert!(check(&b).iter().any(|v| v.rule == Rule::Clearance), "net A ending inside the tie's pad of net B");
     // One ending short of the pads, 0.15 mm from them: KiCad's clearance violation.
     let b = net_tie_board(r#"(segment (start 10.2 12) (end 10.2 10.4) (width 0.2) (layer "F.Cu") (net 1) (uuid "aaaaaaaa-0000-4000-8000-000000000003"))"#);
     assert!(check(&b).iter().any(|v| v.rule == Rule::Clearance), "net A ending short of the tie's pads");
@@ -263,4 +267,49 @@ fn a_net_tie_joins_its_nets_as_kicad_allows_and_nothing_else() {
     // Another net's track across the bar is not.
     let b = net_tie_board(r#"(segment (start 10 8) (end 10 12) (width 0.2) (layer "F.Cu") (net 3) (uuid "aaaaaaaa-0000-4000-8000-000000000002"))"#);
     assert!(check(&b).iter().any(|v| v.rule == Rule::Clearance), "net C across the tie");
+}
+
+/// A current-sense resistor as a net tie (studio-amp's power board, R432): a wide pad 4 of net L
+/// and a small sense pad 3 of net S that lies 0.05 mm over its edge, tied as one group. Pad 3
+/// spans x 98.759 to 99.659 and y 59.874 to 60.374, pad 4 x 98.409 to 101.809 and y 60.324 to
+/// 61.924; nets keep 0.2 mm apart. `extra` is laid beside it.
+fn shunt_board(extra: &str) -> Board {
+    let src = format!(
+        r#"(kicad_pcb (version 20241229) (generator "pcbnew") (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+      (net 0 "") (net 1 "S") (net 2 "L")
+      (footprint "K:Shunt" (layer "F.Cu") (uuid "11111111-1111-4111-8111-111111111111") (at 100.109 58.024 -90)
+        (property "Reference" "R1" (at 0 -2.6 270) (layer "F.SilkS") (uuid "11111111-1111-4111-8111-111111111112"))
+        (net_tie_pad_groups "3,4")
+        (pad "3" smd rect (at 2.1 0.9 270) (size 0.5 0.9) (layers "F.Cu") (net 1 "S"))
+        (pad "4" smd roundrect (at 3.1 0 270) (size 1.6 3.4) (layers "F.Cu") (roundrect_rratio 0.1) (net 2 "L")))
+      {extra}
+      (gr_rect (start 85 45) (end 115 75) (layer "Edge.Cuts") (width 0.1)))"#
+    );
+    let (pcb, copper) = parse_board(&src).unwrap();
+    let rules = r#"{"board":{"design_settings":{"rules":{"min_clearance":0.2,"min_copper_edge_clearance":0.3}}},"net_settings":{"classes":[{"name":"Default","clearance":0.2,"track_width":0.15}]}}"#;
+    Board::new(&pcb, &copper, Rules::parse(rules).unwrap())
+}
+
+#[test]
+fn a_net_ties_pad_keeps_every_other_nets_track_off_as_kicad_does() {
+    let track = |pts: &[(f64, f64)]| -> String {
+        pts.windows(2)
+            .enumerate()
+            .map(|(k, w)| format!(r#"(segment (start {} {}) (end {} {}) (width 0.15) (layer "F.Cu") (net 1) (uuid "aaaaaaaa-0000-4000-8000-00000000001{k}"))"#, w[0].0, w[0].1, w[1].0, w[1].1))
+            .collect()
+    };
+    let faults = |pts: &[(f64, f64)]| check(&shunt_board(&track(pts))).iter().filter(|v| v.rule == Rule::Clearance).count();
+    // kicad-cli 9.0.8 on each, the track run on to a pad of net S 6 mm to the left.
+    assert!(check(&shunt_board("")).is_empty(), "the tie alone: {:?}", check(&shunt_board("")));
+    // As the old router laid it: from pad 3's middle down into pad 4 and out of pad 4's left
+    // side. KiCad: two shorts, one for each piece.
+    assert_eq!(faults(&[(97.047, 60.637), (99.209, 60.637), (99.209, 60.124)]), 2, "through the other net's pad");
+    // Down through pad 3 to end where the two pads lie over each other: KiCad's short.
+    assert_eq!(faults(&[(99.209, 59.0), (99.209, 60.35)]), 1, "ending where the pads overlap");
+    // To pad 3's middle from the far side, 0.125 mm from pad 4: KiCad's clearance error.
+    assert_eq!(faults(&[(98.085, 59.0), (99.209, 60.124)]), 1, "ending in the middle, too near the other pad");
+    // Ending at pad 3's far edge, 0.2 mm and more from pad 4: KiCad finds nothing.
+    assert_eq!(faults(&[(97.0, 59.0), (98.76, 60.0)]), 0, "ending at the far edge");
+    assert_eq!(faults(&[(99.209, 59.0), (99.209, 59.95)]), 0, "ending at the far edge's middle");
 }
