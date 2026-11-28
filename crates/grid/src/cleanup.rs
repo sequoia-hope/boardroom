@@ -546,8 +546,14 @@ pub fn mend_grazes(board: &mut Board, laid: &mut Vec<ItemId>) -> usize {
 /// KiCad measures the sliver between them as a neck on every layer both have lands on (the
 /// earring's VLED_C vias 0.403 mm apart, 0.4 mm lands, 0.029 mm across). Each pair, the router's
 /// via first, once.
-/// How near two lands' rims must come to touch, in nm.
+/// How near a land's rim must come to a pad's edge to touch it, in nm.
 const TOUCH: f64 = 1000.0;
+/// And to another via's land: KiCad draws each land as a polygon round the circle, its corners
+/// up to 4 um outside it, so two lands as much as 8 um apart meet at two corners and it reports
+/// the joint as too narrow, or not, by how the corners fall (kicad-cli 9.0.8: 0.45 mm lands
+/// 0.4528 mm apart, a step of 0.45 by 0.05 mm on the grid, are joined 0.0395 mm wide; the same
+/// lands that far apart along an axis are not joined at all).
+const LANDS_TOUCH: f64 = 10_000.0;
 
 fn via_grazes(board: &Board, laid: &[ItemId]) -> Vec<(ItemId, ItemId)> {
     let mine: HashSet<ItemId> = laid.iter().copied().collect();
@@ -573,7 +579,7 @@ fn via_grazes(board: &Board, laid: &[ItemId]) -> Vec<(ItemId, ItemId)> {
             let (r1, r2) = (*r as f64, *r2 as f64);
             // Lands that only touch count too: KiCad joins them through a point (esp32-iot-uno's
             // IO15/CMD, two 1.1 mm vias 1.1 mm apart).
-            if d > r1 + r2 + TOUCH || d <= (r1 - r2).abs() {
+            if d > r1 + r2 + LANDS_TOUCH || d <= (r1 - r2).abs() {
                 continue;
             }
             let x = (d * d + r1 * r1 - r2 * r2) / (2.0 * d);
@@ -703,9 +709,9 @@ fn land_chord(shape: &Shape, c: Point, r: f64) -> Option<(f64, Point)> {
 }
 
 /// Mends each of [`via_pad_grazes`]: the via goes where its net stays as joined without it; else
-/// a track from its centre on into the pad, as wide as the land or, where that breaks a rule, the
-/// net's narrowest joint, on every layer both are on, where that breaks no rule. The spans of
-/// what went, and how many were mended.
+/// a track from its centre on into the pad, as wide as the land (or as the widest a rule lets the
+/// net's tracks be) or, where that breaks a rule, the net's narrowest joint, on every layer both
+/// are on, where that breaks no rule. The spans of what went, and how many were mended.
 pub fn mend_via_pad_grazes(board: &mut Board, laid: &mut Vec<ItemId>) -> (usize, Vec<Span>) {
     let _b = board::work::enter(board::work::Bucket::Geometry);
     let (mut mended, mut spans) = (0, Vec::new());
@@ -729,7 +735,9 @@ pub fn mend_via_pad_grazes(board: &mut Board, laid: &mut Vec<ItemId>) -> (usize,
         let centre = p.shape.bbox();
         let centre = Point::new((centre.min.x + centre.max.x) / 2, (centre.min.y + centre.max.y) / 2);
         let least = (board.min_joint_of(v.net) + 1) / 2;
-        'widths: for w in [r, (r + least) / 2, least] {
+        // Never wider than a rule lets the net's tracks be on a layer the piece is laid on.
+        let widest = (0..board.layers.len()).filter(|&l| v.on(l) && p.on(l)).filter_map(|l| board.max_track_width_on(v.net, l)).min().map_or(Nm::MAX, |w| w / 2);
+        'widths: for w in [r, (r + least) / 2, least].map(|w| w.min(widest)) {
             // On through the sliver's middle, so even a piece narrower than the land covers it,
             // until as deep in the pad as it is wide; else at the pad's centre.
             let (dx, dy) = ((middle.x - c.x) as f64, (middle.y - c.y) as f64);
@@ -2929,6 +2937,21 @@ mod tests {
         let two = via(&mut board, 1_100_000);
         let three = via(&mut board, 3_000_000);
         assert_eq!(via_grazes(&board, &[one, two, three]), vec![(one, two)]);
+    }
+
+    #[test]
+    fn two_vias_a_grid_step_short_of_touching_are_a_graze_as_kicad_joins_them() {
+        // Studio-amp's compute board: GND vias with 0.45 mm lands at (61.075, 48.525) and
+        // (61.525, 48.575), 0.4528 mm apart, which KiCad reports as joined 0.0395 mm wide on
+        // each layer nothing else joins them on. Its power board: 0.6 mm lands 0.6 by 0.06 mm
+        // apart, 0.019 mm.
+        let mut board = empty_board();
+        let via = |board: &mut Board, x: Nm, y: Nm, r: Nm| board.insert(Item { kind: Kind::Via, net: 1, layers: 1, shape: Shape::Capsule { a: Point::new(x, y), b: Point::new(x, y), r }, hole: Some((Point::new(x, y), r / 2)), locked: false, span: None });
+        let (one, two) = (via(&mut board, 0, 0, 225_000), via(&mut board, 450_000, 50_000, 225_000));
+        let (three, four) = (via(&mut board, 5_000_000, 0, 300_000), via(&mut board, 5_600_000, 60_000, 300_000));
+        // 0.02 mm apart: KiCad keeps them apart, and so do we.
+        let (five, six) = (via(&mut board, 10_000_000, 0, 225_000), via(&mut board, 10_470_000, 0, 225_000));
+        assert_eq!(via_grazes(&board, &[one, two, three, four, five, six]), vec![(one, two), (three, four)]);
     }
 
     #[test]

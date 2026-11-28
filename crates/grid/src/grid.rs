@@ -102,10 +102,22 @@ impl Profile {
         } else {
             (drill, diameter, nm(rules.min_via_annular_width))
         };
+        // So does a net whose via a custom rule makes larger than its class's: a map lays every
+        // via at its profile's size, and one shared by the whole class would lay this net's at
+        // the size of whichever of the class's nets was routed first.
+        let land = |diameter: Nm, drill: Nm, ring: Nm| (diameter / 2).max(drill / 2 + ring);
+        let (class_drill, class_diameter) = (take(class.map(|c| c.via_drill), rules.min_via_drill), take(class.map(|c| c.via_diameter), rules.min_via_diameter));
+        let own_via = (land(diameter, drill, ring), drill) != (land(class_diameter, class_drill, nm(rules.min_via_annular_width)), class_drill);
         Profile {
             class: {
-                let name = class.map_or_else(String::new, |c| c.name.clone());
-                if held { format!("{name}\u{0}w{}", 2 * half_width) } else { name }
+                let mut name = class.map_or_else(String::new, |c| c.name.clone());
+                if held {
+                    name += &format!("\u{0}w{}", 2 * half_width);
+                }
+                if own_via {
+                    name += &format!("\u{0}v{}d{drill}", 2 * land(diameter, drill, ring));
+                }
+                name
             },
             half_width,
             narrow_half_width: if power { half_width } else { (nm(min_width) / 2).clamp(1, half_width.max(1)) },
@@ -114,7 +126,7 @@ impl Profile {
             // whatever the net (a fab's 0.15 mm over a board minimum of 0.12).
             board_min_half_width: (board.min_track_width_any() / 2).clamp(1, half_width.max(1)),
             clearance: take(class.map(|c| c.clearance), rules.min_clearance),
-            via_radius: (diameter / 2).max(drill / 2 + ring),
+            via_radius: land(diameter, drill, ring),
             drill_radius: drill / 2,
             net: board.rules_name_nets().then_some(net),
         }

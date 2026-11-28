@@ -147,6 +147,19 @@ impl Board {
             .max()
     }
 
+    /// The widest a custom rule lets `net`'s tracks be on `layer`: the least `max` of the
+    /// `track_width` rule that surely holds there and of any that may; `None` where none sets one.
+    pub fn max_track_width_on(&self, net: u32, layer: usize) -> Option<Nm> {
+        if !self.custom.has("track_width") {
+            return None;
+        }
+        let class = self.class_names.get(net as usize).map_or("", String::as_str);
+        let track = Thing::New { board: self, via: false, net: Some(net), class, width: 0, drill: 0, layer: Some(layer), area: Area::Unknown };
+        let r = self.custom.resolve("track_width", &track, None, &self.layers[layer], self.layers.len());
+        let live = |(rule, c): &(&kicad::dru::Rule, &kicad::dru::Constraint)| (rule.severity != Severity::Ignore).then_some(c.max).flatten();
+        r.sure.iter().chain(&r.maybe).filter_map(live).map(nm).min()
+    }
+
     /// How narrow `net`'s copper may be where its tracks join: its narrowest track
     /// ([`Board::min_track_width_of`]), or the board's minimum connection width or a custom
     /// rule's `connection_width` for the net where that is wider. Never under its narrowest track:
