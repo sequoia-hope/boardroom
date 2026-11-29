@@ -69,6 +69,11 @@ pub struct CopperGraphic {
     /// The footprint it is drawn in, by index; `None` on the board itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprint: Option<usize>,
+    /// A line or an arc drawn with a width: the points its middle runs through, an arc's as
+    /// chords none of which strays more than KiCad's own from it, and that width. Such a
+    /// stroke with a net is a conductor of that net from end to end, as a track is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<(Vec<[f64; 2]>, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -631,7 +636,7 @@ fn graphic(g: &Node, place: &dyn Fn([f64; 2]) -> [f64; 2], rotation: f64) -> Res
                 let letters: Vec<Vec<[f64; 2]>> = letters.into_iter().filter(|l| l.len() >= 3).collect();
                 if !letters.is_empty() {
                     let net = g.find("net").and_then(|n| n.number_arg(0, "net").ok()).map_or(0, |n| n as u32);
-                    return Ok(Some((CopperGraphic { layer: layer.to_string(), net, polygons: letters, footprint: None }, None)));
+                    return Ok(Some((CopperGraphic { layer: layer.to_string(), net, polygons: letters, footprint: None, stroke: None }, None)));
                 }
             }
             // `(gr_text "T" ...)`, `(fp_text reference "T" ...)`, `(property "Reference" "T" ...)`.
@@ -678,7 +683,13 @@ fn graphic(g: &Node, place: &dyn Fn([f64; 2]) -> [f64; 2], rotation: f64) -> Res
         return Ok(None);
     }
     let net = g.find("net").and_then(|n| n.number_arg(0, "net").ok()).map_or(0, |n| n as u32);
-    Ok(Some((CopperGraphic { layer: layer.to_string(), net, polygons, footprint: None }, text)))
+    let middle: Option<Vec<[f64; 2]>> = match kind {
+        "line" => Some(vec![point(g, "start")?, point(g, "end")?]),
+        "arc" => Some(stroke_points(point(g, "start")?, point(g, "mid")?, point(g, "end")?)),
+        _ => None,
+    };
+    let stroke = middle.filter(|_| width > 0.0).map(|m| (m.into_iter().map(place).collect(), width));
+    Ok(Some((CopperGraphic { layer: layer.to_string(), net, polygons, footprint: None, stroke }, text)))
 }
 
 fn courtyard(fp_node: &Node, fp: &Footprint) -> Result<Option<Vec<[f64; 2]>>, KicadParse> {
@@ -1103,6 +1114,22 @@ fn stroked_arc(s: [f64; 2], m: [f64; 2], e: [f64; 2], half: f64) -> Option<Vec<[
     out.extend((0..=n).rev().map(|i| at(c, r - half, a0 + sweep * i as f64 / n as f64)));
     out.extend((1..k).map(|i| at(s, cap, a0 + PI + turn * PI * i as f64 / k as f64)));
     Some(out)
+}
+
+/// The middle of an arc drawn from `s` through `m` to `e` as chords, none straying more than
+/// [`STROKE_ERROR_M`] from it; the three points themselves where they make no arc.
+fn stroke_points(s: [f64; 2], m: [f64; 2], e: [f64; 2]) -> Vec<[f64; 2]> {
+    let Some(c) = crate::outline::circumcenter(s, m, e) else {
+        return vec![s, m, e];
+    };
+    let r = (s[0] - c[0]).hypot(s[1] - c[1]);
+    let angle = |p: [f64; 2]| (p[1] - c[1]).atan2(p[0] - c[0]);
+    let (a0, am, a1) = (angle(s), angle(m), angle(e));
+    let wrap = |a: f64| a.rem_euclid(std::f64::consts::TAU);
+    let sweep = if wrap(am - a0) < wrap(a1 - a0) { wrap(a1 - a0) } else { -wrap(a0 - a1) };
+    let n = sag_steps(r, sweep);
+    // The ends as the file gives them: a track drawn to an end of the arc ends there exactly.
+    (0..=n).map(|k| if k == 0 { s } else if k == n { e } else { [c[0] + r * (a0 + sweep * k as f64 / n as f64).cos(), c[1] + r * (a0 + sweep * k as f64 / n as f64).sin()] }).collect()
 }
 
 fn arc_points(s: [f64; 2], m: [f64; 2], e: [f64; 2]) -> Vec<[f64; 2]> {

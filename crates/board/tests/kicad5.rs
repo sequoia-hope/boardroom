@@ -445,3 +445,36 @@ fn an_island_the_rules_protect_is_laid_and_must_join_its_net_if_its_zone_keeps_i
     let end = if air[0].from_item == island { air[0].from } else { air[0].to };
     assert!(kept.item(island).unwrap().shape.depth(end) > nm(0.25e-3) as f64, "anchored along its middle, not at its edge");
 }
+
+/// A line or an arc drawn on copper with a net is a conductor of that net, as KiCad's
+/// connectivity has it: it is owed a connection like a loose piece of track, and a track that
+/// ends on it joins it. (oasis_ledboard, test set, 2026-11-29: the five arcs of the ring between
+/// its LEDs, drawn by its designer. Held as pours they were owed nothing: each LED was joined to
+/// the next by a track beside the arc, and KiCad counted four arcs unconnected.)
+#[test]
+fn a_stroke_drawn_on_copper_with_a_net_is_track_that_must_join_its_net() {
+    let pad = |x: f64| format!("(footprint \"R\" (layer \"F.Cu\") (at {x} 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"A\")))");
+    let arc = "(gr_arc (start 8 15) (mid 15 8) (end 22 15) (stroke (width 0.5) (type solid)) (layer \"F.Cu\") (net 1))";
+    let mut b = board(&format!("{} {} {arc}", pad(4.0), pad(26.0)));
+    assert_eq!(b.items().filter(|(_, it)| it.drawn()).count(), 0, "no pour stands for the arc");
+    let chords: Vec<ItemId> = b.items().filter(|(_, it)| it.kind == Kind::Track).map(|(id, _)| id).collect();
+    assert!(chords.len() > 4 && chords.iter().all(|&id| b.item(id).is_some_and(|it| it.locked && it.net == 1)), "the arc as track that stays");
+    let open = connectivity(&b).airlines;
+    assert_eq!(open.len(), 2, "each pad is owed a connection to the arc");
+    // To the arc's two ends, the nearest of it to each pad.
+    let mut ends: Vec<i64> = open.iter().flat_map(|l| [l.from, l.to]).map(|p| p.x).filter(|&x| x != nm(4e-3) && x != nm(26e-3)).collect();
+    ends.sort();
+    assert_eq!(ends, [nm(8e-3), nm(22e-3)]);
+    // A track from each pad to the end of the arc joins all three.
+    for (from, to) in [(4.0, 8.0), (26.0, 22.0)] {
+        b.insert(Item { kind: Kind::Track, net: 1, layers: 1, shape: Shape::Capsule { a: Point::new(nm(from * 1e-3), nm(15e-3)), b: Point::new(nm(to * 1e-3), nm(15e-3)), r: nm(0.1e-3) }, hole: None, locked: false, span: None });
+    }
+    assert!(connectivity(&b).airlines.is_empty());
+    // The same arc with no net is drawn copper and nothing more, as it was.
+    let plain = board(&format!("{} {} {}", pad(4.0), pad(26.0), arc.replace(" (net 1)", "")));
+    assert_eq!(plain.items().filter(|(_, it)| it.drawn()).count(), 1);
+    assert_eq!(connectivity(&plain).airlines.len(), 1, "pad to pad");
+    // A track of another net across the arc is faulted, as across any track.
+    let across = track(&mut b, 15.0);
+    assert!(!check_item(&b, across).is_empty());
+}

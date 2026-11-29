@@ -929,6 +929,34 @@ impl Board {
                 .collect()
         };
         for g in &copper.graphics {
+            // A line or an arc drawn on the board with a net is a conductor of that net, and
+            // KiCad counts it unconnected until the net's other copper reaches it: it is held
+            // as track that stays, each chord of an arc one piece, wide enough to cover the
+            // arc it stands for. So it must be joined as a loose track must, and a connection
+            // may end on it. (oasis_ledboard, test set: five arcs of a ring between its LEDs,
+            // drawn so by its designer, who joined each LED to the ends of two with a short
+            // track. Held as pours no connection was owed them: each LED was joined to the
+            // next by a track of its own beside the arc, and KiCad counted four arcs apart.)
+            if let (Some((line, width)), None, true) = (&g.stroke, g.footprint, g.net != 0) {
+                let chord = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+                let sag = if line.len() > 2 { kicad::circumcenter(line[0], line[line.len() / 2], line[line.len() - 1]).map_or(0.0, |c| {
+                    let r = (line[0][0] - c[0]).hypot(line[0][1] - c[1]);
+                    let half = line.windows(2).map(|w| chord(w[0], w[1])).fold(0.0, f64::max) / 2.0;
+                    r - (r * r - half * half).max(0.0).sqrt()
+                }) } else { 0.0 };
+                for w in line.windows(2).filter(|w| chord(w[0], w[1]) > 0.0) {
+                    board.insert(Item {
+                        kind: Kind::Track,
+                        net: g.net,
+                        layers: one(&g.layer),
+                        shape: Shape::Capsule { a: Point::from_m(w[0]), b: Point::from_m(w[1]), r: nm(width / 2.0 + sag) },
+                        hole: None,
+                        locked: true,
+                        span: None,
+                    });
+                }
+                continue;
+            }
             for poly in &g.polygons {
                 let id = board.insert(Item {
                     kind: Kind::Pour { zone: DRAWN, kept: true },
