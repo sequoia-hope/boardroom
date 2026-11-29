@@ -1391,11 +1391,35 @@ pub fn route_watched(board: &Board, watch: &(dyn Fn(&Step) + Sync), crashed: &dy
         }
     }
     let Some((_, plan, drawing)) = kept else { return (plan::start(board), Drawing::default()) };
+    let said = |what: &str, plan: &Plan, drawing: &Drawing| {
+        if std::env::var("WIRE_LOOSE").is_ok() {
+            let (ends, lone) = loose::ends(board, plan, drawing);
+            eprintln!("WIRE_LOOSE {what}: {} ends {:?}; {} vias {:?}", ends.len(), ends.iter().map(|(n, l, p)| (board.net_name(*n), *l, *p)).collect::<Vec<_>>(), lone.len(), lone.iter().map(|(n, p)| (board.net_name(*n), *p)).collect::<Vec<_>>());
+        }
+        // `WIRE_AT=x,y,r[;x,y,r...]`: the wires and vias with a corner within r of (x, y), in mm.
+        if let Ok(at) = std::env::var("WIRE_AT") {
+            for place in at.split(';') {
+                let v: Vec<f64> = place.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                let [x, y, r] = v[..] else { continue };
+                let near = |p: &P| (p[0] - x).hypot(p[1] - y) <= r;
+                for w in drawing.wires.iter().filter(|w| w.pts.iter().any(near)) {
+                    eprintln!("WIRE_AT {what} ({x}, {y}): wire {} layer {} strand {} width {} {:?}", board.net_name(w.net), w.layer, w.strand, w.width, w.pts);
+                }
+                for v in plan.vias.iter().filter(|v| near(&v.at)) {
+                    eprintln!("WIRE_AT {what} ({x}, {y}): via {} {:?}", board.net_name(v.net), v.at);
+                }
+            }
+        }
+    };
+    said("kept", &plan, &drawing);
     let drawing = without_spare(board, &plan, drawing);
+    said("without spare", &plan, &drawing);
     // Vias and wires left joining nothing where a wire beside them could not be drawn.
     let (plan, drawing) = loose::loose(board, &plan, &drawing);
+    said("loose", &plan, &drawing);
     // A net that steps up to another layer and down again for nothing, joined where it is.
     let (plan, drawing, _) = hops::hops(board, plan, drawing);
+    said("hops", &plan, &drawing);
     (plan, drawing)
 }
 

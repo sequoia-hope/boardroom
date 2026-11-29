@@ -20,7 +20,7 @@ pub mod probe;
 pub use model::{arc_chords, Block, Board, FILLED_FREE_LAYERS, ZoneArea, FootprintInfo, Item, ItemId, PadInfo, Kind, LoadError, ANY_ONE_NET, DRAWN};
 pub use custom::Thing;
 pub use check::{check, check_item, check_item_with_pours, intrudes, mask_gap, mask_pair_gap, within, Rule, Violation, MASK_MARGIN};
-pub use connect::{end_neck, firmly_joined, joint_neck, meets_squarely, FULL_JOINT, anchors, connectivity, connectivity_poured, connectivity_without_pours, joined, net_connectivity, Airline, Connectivity};
+pub use connect::{end_neck, firmly_joined, joint_neck, meets_squarely, FULL_JOINT, MIN_OVERLAP, anchors, connectivity, connectivity_poured, connectivity_without_pours, joined, net_connectivity, Airline, Connectivity};
 pub use fill::{fill_zones, fill_zones_until, Fill, Pours, Starved};
 pub use spokes::{SpokeMade, SpokeTrial};
 pub use necks::{sections, KeptJoined, Neck, PinLinks, PourPiece, Section};

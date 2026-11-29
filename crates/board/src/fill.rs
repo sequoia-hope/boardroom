@@ -785,6 +785,12 @@ impl Pours {
         }
     }
 
+    /// The piece of `net`'s pour on `layer` that `p` lies in: where a track's end or a via's
+    /// middle there is joined to the pour.
+    pub fn under(&self, net: u32, layer: usize, p: Point) -> Option<usize> {
+        self.parts.iter().filter(|part| part.net == net && part.layer == layer).find_map(|part| Pours::at(part, p))
+    }
+
     /// The piece of `net`'s pour on `layer` that covers everything within `r` of `p`: where a
     /// via of that radius stands wholly in the pour.
     pub fn piece(&self, net: u32, layer: usize, p: Point, r: Nm) -> Option<usize> {

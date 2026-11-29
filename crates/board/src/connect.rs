@@ -97,7 +97,7 @@ fn cluster_member(board: &Board, item: &crate::model::Item, with_pours: bool) ->
 /// a 0.25 mm pin), so an end that only grazes a pad by less than this is no joint to KiCad
 /// (WeatherSpot's GND: a track end 0.251461 mm from an oval pad's end circle, radii summing to
 /// 0.25146 mm, judged unconnected).
-const MIN_OVERLAP: f64 = 500.0;
+pub const MIN_OVERLAP: f64 = 500.0;
 
 /// As KiCad joins them: at anchors. A track anchors at its round ends, a via or a round pad at
 /// its whole disc, any other pad at its centre; two items join where an anchor of one overlaps
