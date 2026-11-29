@@ -80,7 +80,7 @@ pub enum PadJoin {
     None,
 }
 
-fn zone_text(z: &NewZone, named_nets: bool, uuids: &mut UuidSource) -> String {
+fn zone_text(z: &NewZone, named_nets: bool, uuids: &mut Fresh) -> String {
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let net = if named_nets {
         format!("\t\t(net \"{}\")\n", quote(&z.net_name))
@@ -141,7 +141,7 @@ pub struct Edit {
 }
 
 pub fn apply(text: &str, edit: &Edit) -> String {
-    let mut uuids = UuidSource::new(edit.uuid_seed);
+    let mut uuids = Fresh::of(text, &edit.remove, edit.uuid_seed);
     let mut changes: Vec<(Span, Option<&str>)> =
         edit.remove.iter().map(|s| (*s, None)).chain(edit.replace.iter().map(|(s, t)| (*s, Some(t.as_str())))).collect();
     changes.sort_by_key(|c| c.0.start);
@@ -427,6 +427,42 @@ fn drop_and_fill_zone(
     }
 }
 
+/// The uuids of one file's new items: drawn from a source, and never one the file has already.
+/// A seed gives the same sequence every time, so copper written onto a file that an earlier
+/// write with that seed made (a board routed, then closed, then trimmed) would otherwise take
+/// the uuids of the copper already there; and a seed and the next odd one are one sequence
+/// (see [`UuidSource::new`]). KiCad names an item by its uuid: with two of one uuid its report
+/// names the wrong track. An item the edit takes out gives its uuid up: a board routed again
+/// from its own routed file comes out as it does from the bare one.
+struct Fresh {
+    source: UuidSource,
+    taken: std::collections::HashSet<String>,
+}
+
+impl Fresh {
+    fn of(text: &str, removed: &[Span], seed: Option<u64>) -> Fresh {
+        let mut removed: Vec<&Span> = removed.iter().collect();
+        removed.sort_by_key(|s| s.start);
+        let gone = |i: usize| removed.get(removed.partition_point(|s| s.start <= i).wrapping_sub(1)).is_some_and(|s| i < s.end);
+        let taken = ["(uuid ", "(tstamp "]
+            .iter()
+            .flat_map(|head| text.match_indices(head).map(|(i, _)| i + head.len()))
+            .filter(|&i| !gone(i))
+            .filter_map(|i| text[i..].split_once(')').map(|(u, _)| u.trim().trim_matches('"').to_string()))
+            .collect();
+        Fresh { source: UuidSource::new(seed), taken }
+    }
+
+    fn draw(&mut self) -> String {
+        loop {
+            let uuid = self.source.draw();
+            if self.taken.insert(uuid.clone()) {
+                return uuid;
+            }
+        }
+    }
+}
+
 /// Where new items' uuids come from: random, or a sequence fixed by a seed.
 pub enum UuidSource {
     Random,
@@ -517,6 +553,31 @@ mod tests {
         assert_ne!(draw(1), draw(2));
         assert_ne!(draw(1).0, draw(1).1);
         assert_eq!(&draw(0).0[14..15], "4");
+    }
+
+    #[test]
+    fn copper_written_twice_with_one_seed_has_no_uuid_twice() {
+        let text = "(kicad_pcb\n\t(version 20241229)\n\t(net 0 \"\")\n\t(net 1 \"A\")\n)\n";
+        let track = |y: f64| NewTrack { start: [1e-3, y], end: [3e-3, y], width: 0.2e-3, layer: "F.Cu".into(), net: 1, locked: false };
+        let once = apply(text, &Edit { tracks: vec![track(2e-3), track(3e-3)], uuid_seed: Some(1), ..Edit::default() });
+        // The same seed again, and the seed before it, which is the same sequence.
+        let twice = apply(&once, &Edit { tracks: vec![track(4e-3)], uuid_seed: Some(1), ..Edit::default() });
+        let thrice = apply(&twice, &Edit { tracks: vec![track(5e-3)], uuid_seed: Some(0), ..Edit::default() });
+        let mut uuids: Vec<&str> = thrice.match_indices("(uuid \"").map(|(i, _)| &thrice[i + 7..i + 43]).collect();
+        assert_eq!(uuids.len(), 4);
+        uuids.sort();
+        uuids.dedup();
+        assert_eq!(uuids.len(), 4, "every track its own uuid");
+        // And a first write is as it was: the seed's own sequence from its start.
+        let mut source = UuidSource::new(Some(1));
+        let (first, second) = (source.draw(), source.draw());
+        assert!(once.contains(&first) && once.contains(&second));
+        // A track taken out gives its uuid up to what is put in its place.
+        let at = once.find("\t(segment").unwrap();
+        let end = at + once[at..].find("\n\t)\n").unwrap() + 4;
+        let again = apply(&once, &Edit { remove: vec![Span { start: at, end }], tracks: vec![track(6e-3)], uuid_seed: Some(1), ..Edit::default() });
+        assert_eq!(again.matches(&first).count(), 1, "{again}");
+        assert_eq!(again.matches(&second).count(), 1);
     }
 
     #[test]
