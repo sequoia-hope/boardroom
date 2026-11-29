@@ -15,8 +15,10 @@
 //! what its ends are, and what each pad of a poured net is joined to; `WIRE_TIMES` (in `wire`)
 //! tells each round's stages, and with `WIRE_LEFT` names at each stage the connections the plan
 //! has no way for (with how many gaps each has been barred from) and the wires not drawn (with
-//! why); `WIRE_FIRST` (in `wire`) stops at the first plan and its drawing, with nothing laid
-//! again and no pours; `PLAN_JITTER=SEED` (in `plan`, for measuring only) shakes the order the
+//! why); `WIRE_LOOSE` (in `wire`) tells, after each step of the last clean-up, the wires' ends
+//! that touch nothing and the vias that join one layer, and `WIRE_AT=X,Y,R[;X,Y,R...]` the wires
+//! and vias with a corner within R mm of each place; `WIRE_FIRST` (in `wire`) stops at the
+//! first plan and its drawing, with nothing laid again and no pours; `PLAN_JITTER=SEED` (in `plan`, for measuring only) shakes the order the
 //! connections are planned in a little, so that a hard board can be routed several times over
 //! and a change judged against how far its result turns on the order alone. Copper text is shaped by `kicad-text` where
 //! `ULTRAROUTE_TEXT_HELPER` names it; without it text is boxes, which cover pads its letters do

@@ -18,6 +18,10 @@
 //! copper that stays. That is `redrawn.kicad_pcb`. Copper that cannot be drawn again so is
 //! left in it as the old router laid it, and the report says how much and why.
 //!
+//! Copper either of them leaves ending on nothing (the rest of a track the old router laid
+//! another way, a via joining one layer) is taken off both boards before they are judged
+//! ([`wire::loose::trim`]): KiCad calls it dangling, and our checker does not count it.
+//!
 //! It works to a time limit, so a closing that runs into it is not the same byte for byte
 //! every time, as the new router's board is: the report says whether it did.
 
@@ -98,6 +102,91 @@ fn put_back(text: &str, before: &board::Board, after: &board::Board, nets: &BTre
         }
     }
     Some(kicad::write::apply(text, &edit))
+}
+
+/// The board file at `path` without the routers' copper that ends on nothing
+/// ([`wire::loose::trim`]): what the old router leaves of a track it laid another way, a via
+/// it left joining one layer, copper left as laid beside what was drawn again. KiCad reports
+/// each as dangling, and our checker counts none of them. The file is left as it was where
+/// taking them would open a connection.
+fn trim(path: &Path) -> Result<Trim, String> {
+    trim_to(path, path)
+}
+
+/// What [`trim_to`] did to a board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trim {
+    /// Nothing of it ends on nothing.
+    Clean,
+    /// So many tracks and vias went or were cut back.
+    Took(usize),
+    /// So many would have gone, and the board without them had a connection more open by our
+    /// count: it is left as it was.
+    Refused(usize),
+}
+
+impl Trim {
+    /// How many tracks and vias went or were cut back.
+    pub fn taken(self) -> usize {
+        match self {
+            Trim::Took(n) => n,
+            Trim::Clean | Trim::Refused(_) => 0,
+        }
+    }
+
+    /// How many were left for the connection that taking them would open.
+    pub fn refused(self) -> usize {
+        match self {
+            Trim::Refused(n) => n,
+            Trim::Clean | Trim::Took(_) => 0,
+        }
+    }
+}
+
+/// [`trim`] of the board at `path`, written to `out` (`boardroom trim`): `out` is written
+/// only where something went. Whether a connection would open is judged of the board as read
+/// from `path`, with the project and rules beside it, the pours being filled by them.
+pub fn trim_to(path: &Path, out: &Path) -> Result<Trim, String> {
+    let (board, text) = board::Board::load(path).map_err(|e| e.to_string())?;
+    // Copper written as one thing in the file and read as several (an arc) is left alone.
+    let mut pieces: BTreeMap<usize, usize> = BTreeMap::new();
+    for (_, item) in board.items() {
+        if let Some(span) = item.span {
+            *pieces.entry(span.start).or_insert(0) += 1;
+        }
+    }
+    let trimmed = wire::loose::trim(&board, &|item| item.span.is_some_and(|s| pieces[&s.start] == 1));
+    if trimmed.gone.is_empty() {
+        return Ok(Trim::Clean);
+    }
+    if std::env::var("WIRE_LOOSE").is_ok() {
+        for item in trimmed.gone.iter().filter_map(|&id| board.item(id)) {
+            eprintln!("WIRE_LOOSE trim: {} {:?} layers {:#x} {:?}", board.net_name(item.net), item.kind, item.layers, item.shape);
+        }
+    }
+    // Judged as the board in hand, with its own rules: `out` may be a name with no project
+    // beside it, and the board read back from there would be poured by other rules.
+    if open(&trimmed.board) > open(&board) {
+        if std::env::var("WIRE_LOOSE").is_ok() {
+            let (was, now) = (open_by_net(&board), open_by_net(&trimmed.board));
+            for line in board::connectivity_poured(&trimmed.board, &board::Pours::of(&trimmed.board)).airlines {
+                if now.get(&line.net) > was.get(&line.net) {
+                    eprintln!("WIRE_LOOSE trim refused: {} open {:?}", board.net_name(line.net), line);
+                }
+            }
+        }
+        return Ok(Trim::Refused(trimmed.gone.len()));
+    }
+    let mut edit = kicad::write::Edit { uuid_seed: Some(3), ..Default::default() };
+    edit.remove = trimmed.gone.iter().filter_map(|&id| board.item(id)?.span).collect();
+    let m = |p: board::Point| [p.x as f64 / 1e9, p.y as f64 / 1e9];
+    for item in trimmed.cut.iter().filter_map(|&id| trimmed.board.item(id)) {
+        let board::Shape::Capsule { a, b, r } = &item.shape else { continue };
+        let Some(layer) = board.layers.get(item.layers.trailing_zeros() as usize) else { continue };
+        edit.tracks.push(kicad::write::NewTrack { start: m(*a), end: m(*b), width: 2.0 * *r as f64 / 1e9, layer: layer.clone(), net: board.file_net(item.net), locked: false });
+    }
+    std::fs::write(out, kicad::write::apply(&text, &edit)).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(Trim::Took(trimmed.gone.len()))
 }
 
 /// How much of the old router closes what the new one leaves open.
@@ -188,6 +277,13 @@ pub fn close(path: &Path, out: &Path, with: With, seconds: f64, threads: usize, 
                 }
             }
         }
+        // What the closing leaves ending on nothing goes before the board is judged.
+        let trimmed = trim(&file)?;
+        if trimmed.taken() > 0 {
+            (after, _) = board::Board::load(&file).map_err(|e| e.to_string())?;
+            (open_after, faults_after) = (open(&after), faults(&after));
+            changed = differ(&copper(&after));
+        }
         let changed: Vec<String> = changed.iter().map(|&n| before.net_name(n).to_string()).collect();
         let kept = open_after < open_before && faults_after.0 <= faults_before.0 && faults_after.1 <= faults_before.1;
         if !kept {
@@ -201,7 +297,7 @@ pub fn close(path: &Path, out: &Path, with: With, seconds: f64, threads: usize, 
             "open_before": open_before, "open_after": open_after,
             "faults_before": faults_before.0, "faults_after": faults_after.0,
             "starved_before": faults_before.1, "starved_after": faults_after.1,
-            "nets": was.len().max(copper(&after).len()), "nets_changed": changed.len(), "changed": changed, "put_back": back,
+            "nets": was.len().max(copper(&after).len()), "nets_changed": changed.len(), "changed": changed, "put_back": back, "trimmed": trimmed.taken(), "trim_refused": trimmed.refused(),
             "planes_kept": planes, "seconds": (took * 10.0).round() / 10.0,
             "out_of_time": took >= seconds * 0.95,
             "board": if kept { Some("closed.kicad_pcb") } else { None },
@@ -239,6 +335,8 @@ pub fn redraw(before: &Path, after: &Path, out: &Path, filled_vias: Option<bool>
     let redrawn = wire::redraw::redraw(&now, &new);
     let took = started.elapsed().as_secs_f64();
     std::fs::write(out, wire::write_over(&text, &now, &redrawn.plan, &redrawn.drawing, &|id| redrawn.lifted.contains(&id))).map_err(|e| format!("{}: {e}", out.display()))?;
+    // Copper left as laid may now end on nothing, the wire it met drawn another way.
+    let trimmed = trim(out)?;
     let (again, _) = load(out)?;
     let (open_before, faults_before) = (open(&now), faults(&now));
     let (open_after, faults_after) = (open(&again), faults(&again));
@@ -252,7 +350,7 @@ pub fn redraw(before: &Path, after: &Path, out: &Path, filled_vias: Option<bool>
     Ok(json!({
         "kept": kept,
         "nets_changed": nets.len(),
-        "pieces_new": new.len(), "pieces_redrawn": redrawn.lifted.len(),
+        "pieces_new": new.len(), "pieces_redrawn": redrawn.lifted.len(), "trimmed": trimmed.taken(), "trim_refused": trimmed.refused(),
         "nets_new": touched.len(),
         "nets_redrawn_whole": drawn.difference(&left).count(),
         "nets_redrawn_in_part": drawn.intersection(&left).count(),
@@ -345,6 +443,78 @@ mod tests {
         assert_eq!(is[&1].len(), 3);
         assert_eq!(is.get(&2), now.get(&2), "net B keeps its new track");
         assert_eq!(is[&2].len(), 1);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// A board file's unlocked copper that ends on nothing is taken off it, a track another
+    /// meets cut back to there and written as the shorter track; a board with nothing loose
+    /// is not written again.
+    #[test]
+    fn copper_that_ends_on_nothing_is_taken_off_the_board_file() {
+        let d = std::env::temp_dir().join(format!("route-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let with = |copper: &str| BOARD.trim_end().strip_suffix(')').unwrap().to_string() + copper + ")\n";
+        // Pad to pad; a track off its middle that runs past a third track's end to nothing;
+        // that third track from a pad of its own; and a stub with a via that joins one layer.
+        let laid = r#" (footprint "t:R" (layer "F.Cu") (at 0 0) (property "Reference" "R3") (property "Value" "")
+   (pad "1" smd rect (at 6 14) (size 1 1) (layers "F.Cu") (net 1 "A")))
+ (segment (start 4 10) (end 16 10) (width 0.25) (layer "F.Cu") (net 1))
+ (segment (start 10 10) (end 10 17) (width 0.25) (layer "F.Cu") (net 1))
+ (segment (start 6 14) (end 10 14) (width 0.25) (layer "F.Cu") (net 1))
+ (segment (start 13 10) (end 13 6) (width 0.25) (layer "F.Cu") (net 1))
+ (via (at 13 6) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))"#;
+        std::fs::write(d.join("in.kicad_pcb"), with(laid)).unwrap();
+        assert_eq!(super::trim_to(&d.join("in.kicad_pcb"), &d.join("out.kicad_pcb")), Ok(super::Trim::Took(3)), "the long track, the stub and its via");
+        let (out, _) = board::Board::load(&d.join("out.kicad_pcb")).unwrap();
+        assert_eq!(board::connectivity_without_pours(&out).airlines.len(), 0, "the three pads are still joined");
+        let mm = |p: board::Point| (p.x as f64 / 1e6, p.y as f64 / 1e6);
+        let mut tracks: Vec<((f64, f64), (f64, f64))> = out.items().filter(|(_, i)| matches!(i.kind, board::Kind::Track)).filter_map(|(_, i)| match i.shape {
+            board::Shape::Capsule { a, b, .. } => Some(if mm(a) <= mm(b) { (mm(a), mm(b)) } else { (mm(b), mm(a)) }),
+            _ => None,
+        }).collect();
+        tracks.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        assert_eq!(tracks, vec![((4.0, 10.0), (16.0, 10.0)), ((6.0, 14.0), (10.0, 14.0)), ((10.0, 10.0), (10.0, 14.0))]);
+        assert!(!out.items().any(|(_, i)| matches!(i.kind, board::Kind::Via)));
+        // Asked again of what it wrote, there is nothing to take.
+        assert_eq!(super::trim_to(&d.join("out.kicad_pcb"), &d.join("again.kicad_pcb")), Ok(super::Trim::Clean));
+        assert!(!d.join("again.kicad_pcb").exists());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// The trim is judged as the board it was asked of, by that board's rules, whatever the
+    /// name it is written under: a board read back from a name with no project beside it is
+    /// poured by other rules, and a connection its pour makes may look open there.
+    /// (rgb-earring closed by the old router, order 1, 2026-11-29: `boardroom trim` to another
+    /// name refused three pieces for a +3V3 pour joint 11 mm from them.)
+    #[test]
+    fn a_trim_is_judged_by_the_rules_of_the_board_it_was_asked_of() {
+        let d = std::env::temp_dir().join(format!("route-trim-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // Two pads of A joined by a strip of pour 0.2 mm from the board's edge, past the end
+        // of a locked track of B; and a track from one pad to nothing.
+        let text = r#"(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6))
+ (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+ (net 0 "") (net 1 "A") (net 2 "B")
+ (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts") (width 0.1))
+ (footprint "t:R" (layer "F.Cu") (at 0 0) (property "Reference" "R1") (property "Value" "")
+   (pad "1" smd rect (at 4 1.5) (size 1 1) (layers "F.Cu") (net 1 "A")))
+ (footprint "t:R" (layer "F.Cu") (at 0 0) (property "Reference" "R2") (property "Value" "")
+   (pad "1" smd rect (at 16 1.5) (size 1 1) (layers "F.Cu") (net 1 "A")))
+ (segment (start 10 1) (end 10 8) (width 0.2) (layer "F.Cu") (locked yes) (net 2))
+ (segment (start 4 1.5) (end 4 6) (width 0.25) (layer "F.Cu") (net 1))
+ (zone (net 1) (net_name "A") (layer "F.Cu") (hatch edge 0.5) (connect_pads yes (clearance 0.2)) (min_thickness 0.25)
+   (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+   (polygon (pts (xy 3 0.2) (xy 17 0.2) (xy 17 1.6) (xy 3 1.6)))))
+"#;
+        std::fs::write(d.join("in.kicad_pcb"), text).unwrap();
+        std::fs::write(d.join("in.kicad_pro"), r#"{"board":{"design_settings":{"rules":{"min_clearance":0.1,"min_copper_edge_clearance":0.1}}}}"#).unwrap();
+        let (board, _) = board::Board::load(&d.join("in.kicad_pcb")).unwrap();
+        assert_eq!(super::open(&board), 0, "the pour joins the pads by the board's rules");
+        assert_eq!(super::trim_to(&d.join("in.kicad_pcb"), &d.join("out.kicad_pcb")), Ok(super::Trim::Took(1)));
+        let (bare, _) = board::Board::load(&d.join("out.kicad_pcb")).unwrap();
+        assert_eq!(super::open(&bare), 1, "read with no rules beside it the strip is too near the edge to be poured");
         std::fs::remove_dir_all(&d).ok();
     }
 

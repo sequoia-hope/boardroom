@@ -67,7 +67,16 @@ a board project (`template/CLAUDE.md` is the board-repo version).
   more faults than `closed.kicad_pcb`; the report's `closed.redrawn` says how many of the old
   router's tracks and vias were drawn again and why each of the rest was not.
   `boardroom redraw <before.kicad_pcb> <after.kicad_pcb> --out <out.kicad_pcb>` does the same
-  for any two boards of one design. `--close grid` hands over to the old router's grid search
+  for any two boards of one design. Copper the closing or the drawing again leaves ending on
+  nothing (the rest of a track the old router laid another way, a via joining one layer, a
+  short end piece all of whose copper KiCad counts for one end, where the joint without it
+  is as wide as the rules ask: KiCad's dangling tracks and vias, which our checker does not
+  count; the new router's own are taken off as it ends, `wire::loose`) is taken off both
+  boards before they are judged (`wire::loose::trim`, the report's `closed.trimmed` and
+  `closed.redrawn.trimmed`); `boardroom trim <board.kicad_pcb> --out <out.kicad_pcb>` does
+  that for any board's unlocked copper. Copper written onto a board never takes a uuid the
+  board has already, whatever seed its uuids are drawn from (`kicad::write`): KiCad names an
+  item by its uuid, and its report names the wrong track where two share one. `--close grid` hands over to the old router's grid search
   only (nothing already on the board moved: seconds, a few nets changed, the new router's look
   kept, fewer closed; a net it changed without closing anything on it is put back as it was;
   the ladder in lab `patches/redraw-2026-11-27`). `boardroom close <board.kicad_pcb> [--out DIR]

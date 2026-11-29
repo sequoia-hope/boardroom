@@ -20,6 +20,7 @@
 //!     boardroom route <board.kicad_pcb> --close grid  the same with the old router's grid search only: nothing already on the board moved, a few nets changed, seconds
 //!     boardroom close <board.kicad_pcb> [--out DIR] [--with old|grid] [--close-seconds S]  the closing alone (and the drawing again), on the `routed.kicad_pcb` an earlier `boardroom route` left in DIR
 //!     boardroom redraw <before.kicad_pcb> <after.kicad_pcb> --out <out.kicad_pcb> [--filled-vias yes|no]  the tracks and vias `after` has that `before` has not, drawn again by the new router: each one's way kept, in 0/45/90 at our widths; what cannot be is left as laid, with why
+//!     boardroom trim <board.kicad_pcb> --out <out.kicad_pcb>  the board without its unlocked tracks and vias that end on nothing (what KiCad calls dangling): each cut back to where its net last joins it, where no connection opens by the board's own rules
 //!     boardroom route --mode old <board.kicad_pcb> -o OUT.kicad_pcb [...]  the old router on the same board model, with its own words (`boardroom route --mode old --help`)
 //!     boardroom check <board.kicad_pcb> [--json]    the checker's faults and open connections
 //!     boardroom pours <board.kicad_pcb> [--zone NAME] [--cut-by NET[,NET]] [--json]  each pour's pieces after a refill and where each is narrow
@@ -53,6 +54,7 @@ pub fn run(args: Vec<String>) -> i32 {
         "route" => route_cmd(rest),
         "redraw" => redraw_cmd(rest),
         "close" => close_cmd(rest),
+        "trim" => trim_cmd(rest),
         "check" => check_cmd(rest),
         "pours" => pours_cmd(rest),
         "blocks" => blocks_cmd(rest),
@@ -760,6 +762,19 @@ fn close_cmd(args: &[String]) -> Result<(), String> {
         Some("grid") => closing(args, &board, &out, "grid", filled, USAGE),
         Some(_) => Err(USAGE.into()),
     }
+}
+
+/// `boardroom trim`: a board without its unlocked copper that ends on nothing.
+fn trim_cmd(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: boardroom trim <board.kicad_pcb> --out <out.kicad_pcb>";
+    let words = positionals(args, &["out"], &[])?;
+    let (Some(board), Some(out)) = (words.first(), flag(args, "out")) else { return Err(USAGE.into()) };
+    match route::close::trim_to(std::path::Path::new(board), std::path::Path::new(&out))? {
+        route::close::Trim::Clean => eprintln!("nothing ends on nothing: {out} not written"),
+        route::close::Trim::Took(n) => eprintln!("{n} tracks and vias that ended on nothing taken off or cut back; {out} written"),
+        route::close::Trim::Refused(n) => eprintln!("{n} tracks and vias end on nothing, and the board without them has a connection more open: {out} not written"),
+    }
+    Ok(())
 }
 
 fn redraw_cmd(args: &[String]) -> Result<(), String> {

@@ -314,7 +314,10 @@ those: the new router, then the old one on what is left open, `closed.kicad_pcb`
 be (`redrawn.kicad_pcb`; `boardroom redraw <before> <after> --out <out>` for any two boards
 of one design). `--close grid` runs the old router's grid search only: nothing already on
 the board is moved, so few nets change and fewer connections close; `boardroom close
-<board.kicad_pcb> --with old|grid` is the closing alone on a board already routed. Board repos'
+<board.kicad_pcb> --with old|grid` is the closing alone on a board already routed. Tracks
+and vias the closing or the drawing again leaves ending on nothing (KiCad's dangling copper)
+are taken off both boards; `boardroom trim <board.kicad_pcb> --out <out.kicad_pcb>` does that
+for any board's unlocked copper. Board repos'
 `scripts/route.sh` still runs the old router as a built binary (`$ULTRAROUTE`), and board repos made so far keep
 their `vendor/pcbview` and `vendor/ultraroute` submodules at their pins.
 
