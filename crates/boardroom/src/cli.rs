@@ -21,6 +21,7 @@
 //!     boardroom close <board.kicad_pcb> [--out DIR] [--with old|grid] [--close-seconds S]  the closing alone (and the drawing again), on the `routed.kicad_pcb` an earlier `boardroom route` left in DIR
 //!     boardroom redraw <before.kicad_pcb> <after.kicad_pcb> --out <out.kicad_pcb> [--filled-vias yes|no]  the tracks and vias `after` has that `before` has not, drawn again by the new router: each one's way kept, in 0/45/90 at our widths; what cannot be is left as laid, with why
 //!     boardroom trim <board.kicad_pcb> --out <out.kicad_pcb>  the board without its unlocked tracks and vias that end on nothing (what KiCad calls dangling): each cut back to where its net last joins it, where no connection opens by the board's own rules
+//!     boardroom straighten <board.kicad_pcb> --out <out.kicad_pcb>  the board with its unlocked tracks drawn straighter: a sideways step, or a step out and back, gone where nothing is in the way of the straight piece and the checker passes it
 //!     boardroom route --mode old <board.kicad_pcb> -o OUT.kicad_pcb [...]  the old router on the same board model, with its own words (`boardroom route --mode old --help`)
 //!     boardroom check <board.kicad_pcb> [--json]    the checker's faults and open connections
 //!     boardroom pours <board.kicad_pcb> [--zone NAME] [--cut-by NET[,NET]] [--json]  each pour's pieces after a refill and where each is narrow
@@ -55,6 +56,7 @@ pub fn run(args: Vec<String>) -> i32 {
         "redraw" => redraw_cmd(rest),
         "close" => close_cmd(rest),
         "trim" => trim_cmd(rest),
+        "straighten" => straighten_cmd(rest),
         "check" => check_cmd(rest),
         "pours" => pours_cmd(rest),
         "blocks" => blocks_cmd(rest),
@@ -773,6 +775,20 @@ fn trim_cmd(args: &[String]) -> Result<(), String> {
         route::close::Trim::Clean => eprintln!("nothing ends on nothing: {out} not written"),
         route::close::Trim::Took(n) => eprintln!("{n} tracks and vias that ended on nothing taken off or cut back; {out} written"),
         route::close::Trim::Refused(n) => eprintln!("{n} tracks and vias end on nothing, and the board without them has a connection more open: {out} not written"),
+    }
+    Ok(())
+}
+
+/// `boardroom straighten`: a board with its unlocked tracks drawn straighter.
+fn straighten_cmd(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: boardroom straighten <board.kicad_pcb> --out <out.kicad_pcb>";
+    let words = positionals(args, &["out"], &[])?;
+    let (Some(board), Some(out)) = (words.first(), flag(args, "out")) else { return Err(USAGE.into()) };
+    match route::close::straighten_to(std::path::Path::new(board), std::path::Path::new(&out))? {
+        (0, 0) => eprintln!("nothing to draw straighter: {out} not written"),
+        (0, left) => eprintln!("{left} runs of track could be drawn straighter, and the board with them has a connection more open or a pad more short of spokes: {out} not written"),
+        (n, 0) => eprintln!("{n} runs of track drawn straighter; {out} written"),
+        (n, left) => eprintln!("{n} runs of track drawn straighter, {left} more left as they were (with them a connection opens or a pad is short of spokes); {out} written"),
     }
     Ok(())
 }

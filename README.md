@@ -317,7 +317,11 @@ the board is moved, so few nets change and fewer connections close; `boardroom c
 <board.kicad_pcb> --with old|grid` is the closing alone on a board already routed. Tracks
 and vias the closing or the drawing again leaves ending on nothing (KiCad's dangling copper)
 are taken off both boards; `boardroom trim <board.kicad_pcb> --out <out.kicad_pcb>` does that
-for any board's unlocked copper. Board repos'
+for any board's unlocked copper, and `boardroom straighten <board.kicad_pcb> --out
+<out.kicad_pcb>` draws any board's unlocked tracks straighter where a wire steps sideways,
+or out and back, for nothing that is in its way, as the router does its own at its end. On a
+round board the router draws a wire between pads turned to the board's middle in rings and
+spokes, its rings written as arcs. Board repos'
 `scripts/route.sh` still runs the old router as a built binary (`$ULTRAROUTE`), and board repos made so far keep
 their `vendor/pcbview` and `vendor/ultraroute` submodules at their pins.
 

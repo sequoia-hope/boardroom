@@ -189,6 +189,60 @@ pub fn trim_to(path: &Path, out: &Path) -> Result<Trim, String> {
     Ok(Trim::Took(trimmed.gone.len()))
 }
 
+/// The board at `path` with its unlocked tracks drawn straighter ([`wire::straight`]), written
+/// to `out` (`boardroom straighten`): each run of tracks of one net, layer and width that
+/// follow one another end to end is a wire, and a sideways step of it, or a step out and back,
+/// goes where nothing is in the way of the straight piece. How many such runs went, and how
+/// many more were left because the board with them had a connection more open or a pad more
+/// short of spokes: `out` is written only where some went.
+pub fn straighten_to(path: &Path, out: &Path) -> Result<(usize, usize), String> {
+    let (board, text) = board::Board::load(path).map_err(|e| e.to_string())?;
+    // Copper written as one thing in the file and read as several (an arc) is left alone.
+    let mut pieces: BTreeMap<usize, usize> = BTreeMap::new();
+    for (_, item) in board.items() {
+        if let Some(span) = item.span {
+            *pieces.entry(span.start).or_insert(0) += 1;
+        }
+    }
+    // Each track that may move a line of one piece; joined end to end where two meet alone.
+    let mm = |p: board::Point| [p.x as f64 / 1e6, p.y as f64 / 1e6];
+    let mut alone = Vec::new();
+    for (id, item) in board.items() {
+        let (board::Kind::Track, board::Shape::Capsule { a, b, r }) = (&item.kind, &item.shape) else { continue };
+        if item.locked || item.net == 0 || a == b || !item.span.is_some_and(|s| pieces[&s.start] == 1) {
+            continue;
+        }
+        alone.push(wire::straight::Line { layer: item.layers.trailing_zeros() as usize, net: item.net, pts: vec![mm(*a), mm(*b)], widths: vec![2.0 * *r as f64 / 1e6], ids: vec![id], from: vec![0], fixed: false });
+    }
+    let start = wire::straight::joined(&board, alone);
+    let made = |most: usize| {
+        let (mut work, mut lines) = (board.clone(), start.clone());
+        let done = wire::straight::on(&mut work, &mut lines, most);
+        (work, lines, done)
+    };
+    let short = |b: &board::Board| board::Pours::likely(b).starved(b).len();
+    let was = (open(&board), short(&board));
+    let holds = |work: &board::Board| open(work) <= was.0 && short(work) <= was.1;
+    let (mut work, mut lines, all) = made(usize::MAX);
+    let mut done = all;
+    if done > 0 && !holds(&work) {
+        done = wire::straight::holding(all, &|most| holds(&made(most).0));
+        (work, lines, _) = made(done);
+    }
+    let _ = work;
+    if done == 0 {
+        return Ok((0, all));
+    }
+    let mut edit = kicad::write::Edit { uuid_seed: Some(4), ..Default::default() };
+    for (l, line) in lines.iter().enumerate().filter(|(l, line)| line.ids != start[*l].ids) {
+        edit.remove.extend(start[l].ids.iter().filter_map(|&id| board.item(id)?.span));
+        let Some(layer) = board.layers.get(line.layer) else { continue };
+        edit.tracks.extend(line.pts.windows(2).zip(&line.widths).map(|(s, w)| kicad::write::NewTrack { start: [s[0][0] / 1e3, s[0][1] / 1e3], end: [s[1][0] / 1e3, s[1][1] / 1e3], width: w / 1e3, layer: layer.clone(), net: board.file_net(line.net), locked: false }));
+    }
+    std::fs::write(out, kicad::write::apply(&text, &edit)).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok((done, all - done))
+}
+
 /// How much of the old router closes what the new one leaves open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum With {
