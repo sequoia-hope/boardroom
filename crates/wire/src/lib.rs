@@ -30,6 +30,7 @@ pub mod convex;
 pub mod draw;
 pub mod hops;
 pub mod loose;
+pub mod polar;
 pub mod redraw;
 pub mod spare;
 
@@ -251,6 +252,17 @@ pub fn course(board: &Board, sheet: &Sheet, s: usize) -> Option<Course> {
         let poly = &space.obstacles[o].poly;
         (0..poly.len()).map(|i| dot(sub(poly[(i + 1) % poly.len()], poly[i]), sub(poly[(i + 1) % poly.len()], poly[i])).sqrt()).fold(0.0, f64::max) / 2.0
     };
+    // The way a four-sided pad's longer side runs.
+    let sides = |o: usize| -> Option<(P, bool)> {
+        let poly = &space.obstacles[o].poly;
+        if poly.len() != 4 || space.obstacles[o].reach > 0.0 {
+            return None;
+        }
+        let (p, q) = (sub(poly[1], poly[0]), sub(poly[2], poly[1]));
+        let (lp, lq) = (dot(p, p).sqrt(), dot(q, q).sqrt());
+        let (long, l) = if lp >= lq { (p, lp) } else { (q, lq) };
+        (l > 0.0).then(|| ([long[0] / l, long[1] / l], lp >= 1.5 * lq || lq >= 1.5 * lp))
+    };
     // An end of the wire that stands in such room has it for its own.
     fronts.retain(|f| [a, b].iter().all(|&p| dot(sub(p, f.at), sub(p, f.at)).sqrt() >= f.r || dot(sub(p, f.at), f.along) < 0.0));
     Some(Course {
@@ -275,6 +287,7 @@ pub fn course(board: &Board, sheet: &Sheet, s: usize) -> Option<Course> {
         stub: [stub(from), stub(to)],
         least: strand.width / 2.0,
         frame: 0.0,
+        sides: [sides(from), sides(to)],
     })
 }
 
@@ -490,6 +503,7 @@ fn draw_with(board: &Board, plan: &Plan, watch: Option<(usize, usize)>, memo: &m
         let id = work.insert(Item { kind: Kind::Via, net: v.net, layers: all, shape: Shape::Capsule { a: c, b: c, r }, hole: Some((c, drill)), locked: false, span: None });
         vias.insert(id, v.site);
     }
+    let middle = polar::middle(board);
     for (layer, sheet) in plan.sheets.iter().enumerate() {
         // The order wires are drawn in: the plan's, but each strand's neighbours in its gaps
         // straight after it, so that a bundle is drawn from one side across and each wire
@@ -517,7 +531,7 @@ fn draw_with(board: &Board, plan: &Plan, watch: Option<(usize, usize)>, memo: &m
                 queue.extend(beside.into_iter().filter(|x| !queued.contains(x)));
             }
         }
-        let easel = Easel { board, plan, layer, sheet, vias: &vias };
+        let easel = Easel { board, plan, layer, sheet, vias: &vias, middle };
         for s in order {
             match one(&easel, &mut work, &drawing.wires, &tracks, memo, s, None, &[], watch.filter(|w| *w == (layer, s)).map(|_| &mut watched)) {
                 Drawn::Wire(wire, ids) => {
@@ -544,6 +558,8 @@ struct Easel<'a> {
     sheet: &'a Sheet,
     /// The plan's via each via on the board is.
     vias: &'a HashMap<ItemId, usize>,
+    /// The middle of the board, where it is a round one ([`polar::middle`]).
+    middle: Option<P>,
 }
 
 /// What came of drawing one strand.
@@ -561,7 +577,7 @@ enum Drawn {
 /// the wire is told of `told` before it is first drawn.
 #[allow(clippy::too_many_arguments)]
 fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId, usize>, memo: &mut chain::Memo, s: usize, skip: Option<usize>, told: &[&Wire], watched: Option<&mut Option<String>>) -> Drawn {
-    let Easel { board, plan, layer, sheet, vias } = *easel;
+    let Easel { board, plan, layer, sheet, vias, middle } = *easel;
     let mut watched = watched;
     let strand = &sheet.strands[s];
     let Some(mut course) = course(board, sheet, s) else {
@@ -580,10 +596,24 @@ fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId,
     }
     let mut first = None;
     let mut again = 0;
+    // A wire between pads turned to face the middle of a round board is drawn in rings and
+    // spokes about it, if such a wire is found and the checker passes it.
+    let mut rings = middle.filter(|&c| polar::turned(&course, c));
+    let plain = course.clone();
+    let mut ring_tries = 0;
     loop {
         // Along the pads' lengths if that can be; else any way out of them.
         let bends = BENDS + (course.gaps.len() / GAPS_A_BEND) as u32;
-        let found = memo.chain(&course, bends).or_else(|_| memo.chain(&Course { out: Vec::new(), into: Vec::new(), ..course.clone() }, bends));
+        let rolled = rings.and_then(|c| polar::unroll(&course, c)).and_then(|u| {
+            let path = memo.chain(&u.course, bends).or_else(|_| memo.chain(&Course { out: Vec::new(), into: Vec::new(), ..u.course.clone() }, bends)).ok()?;
+            let pts = u.roll(&path);
+            Some(chain::Path { length: pts.windows(2).map(|w| convex::len(sub(w[1], w[0]))).sum(), pts })
+        });
+        let in_rings = rolled.is_some();
+        let found = match rolled {
+            Some(path) => Ok(path),
+            None => memo.chain(&course, bends).or_else(|_| memo.chain(&Course { out: Vec::new(), into: Vec::new(), ..course.clone() }, bends)),
+        };
         if let Some(watched) = watched.as_deref_mut() {
             let places = sheet.places(board);
             let line: Vec<P> = std::iter::once(course.a).chain(strand.crossings.iter().enumerate().map(|(k, &e)| sheet.point(e, places[s][k]))).chain([course.b]).collect();
@@ -620,7 +650,7 @@ fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId,
         }
         // What it is faulted for may lie on its own pad, past where it came onto it:
         // the middle of a pad on the board's edge, or of one under a rule area.
-        if let Some(short) = short_of_pads(board, plan, strand, layer, &path.pts) {
+        if let Some(short) = short_of_pads(board, plan, strand, layer, &path.pts).filter(|_| !in_rings) {
             let ids = lay(work, &short, strand, layer);
             if ids.iter().all(|&id| board::check_item(work, id).is_empty()) {
                 return Drawn::Wire(Wire { layer, strand: s, net: strand.net, width: strand.width, pts: short, as_planned }, ids);
@@ -631,7 +661,7 @@ fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId,
         }
         // The first path found, where only wires drawn before it are in its way: those may
         // be the ones that should give way ([`give_way`]).
-        if again == 0 && !as_planned {
+        if again == 0 && !as_planned && !in_rings {
             let others: Vec<Option<usize>> = faults.iter().flat_map(|f| [Some(f.a), f.b]).flatten().filter(|id| !ids.contains(id)).map(|id| tracks.get(&id).copied()).collect();
             if !others.is_empty() && others.iter().all(|w| w.is_some_and(|w| wires[w].layer == layer)) && faults.iter().all(|f| f.b.is_some()) {
                 let mut in_the_way: Vec<usize> = others.into_iter().flatten().collect();
@@ -664,6 +694,18 @@ fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId,
                     }
                 }
             }
+        }
+        // In rings it is drawn again told of what it broke a rule against, as any wire is: a
+        // ring runs on past things the plan's strand, which cuts straight across, is nowhere
+        // near. Told of nothing new, or told often enough, it is drawn the plain way from the
+        // start, as if rings had never been tried.
+        if in_rings {
+            ring_tries += 1;
+            if !learnt || ring_tries > AGAIN {
+                rings = None;
+                course = plain.clone();
+            }
+            continue;
         }
         again += 1;
         if !learnt || again > AGAIN || as_planned {
@@ -1903,8 +1945,12 @@ pub fn write_over(text: &str, original: &Board, plan: &Plan, drawing: &Drawing, 
     edit.remove = original.items().filter(|(id, i)| matches!(i.kind, Kind::Track | Kind::Via) && !i.locked && gone(*id)).filter_map(|(_, i)| i.span).collect();
     let m = |p: P| [p[0] / 1e3, p[1] / 1e3];
     for w in &drawing.wires {
-        for seg in w.pts.windows(2) {
-            edit.tracks.push(kicad::write::NewTrack { start: m(seg[0]), end: m(seg[1]), width: w.width / 1e3, layer: original.layers[w.layer].clone(), net: original.file_net(w.net), locked: false });
+        let (width, layer, net) = (w.width / 1e3, original.layers[w.layer].clone(), original.file_net(w.net));
+        for piece in polar::pieces(&w.pts) {
+            match piece {
+                polar::Piece::Line(a, b) => edit.tracks.push(kicad::write::NewTrack { start: m(a), end: m(b), width, layer: layer.clone(), net, locked: false }),
+                polar::Piece::Arc(a, mid, b) => edit.arcs.push(kicad::write::NewArc { start: m(a), mid: m(mid), end: m(b), width, layer: layer.clone(), net, locked: false }),
+            }
         }
     }
     for t in &drawing.ties {

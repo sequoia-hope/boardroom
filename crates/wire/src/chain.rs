@@ -102,6 +102,10 @@ pub struct Course {
     pub least: f64,
     /// How far the directions are turned from the board's axes, radians.
     pub frame: f64,
+    /// The pad at each end that has four sides: the way its longer side runs, a unit, and
+    /// whether it is long enough to be left along its length. What tells a pad turned to
+    /// face the middle of a round board from one square to the board ([`crate::polar`]).
+    pub sides: [Option<(P, bool)>; 2],
 }
 
 /// Chains already searched for, each by its course: the search finds the same chain for the

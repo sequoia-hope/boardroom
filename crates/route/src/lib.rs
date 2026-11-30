@@ -174,7 +174,7 @@ pub fn route_saving(path: &Path, out: &Path, packages: Option<&Path>, filled_via
             "strands": sheet.laid().count(),
             // A strand is drawn though some or all of its wire was spare and is taken out.
             "wires": sheet.laid().count() - drawing.undrawn.iter().filter(|u| u.layer == l).count(),
-            "bends": wires.iter().map(|w| w.pts.len().saturating_sub(2)).sum::<usize>(),
+            "bends": wires.iter().map(|w| wire::polar::pieces(&w.pts).len().saturating_sub(1)).sum::<usize>(),
             "plane": plan.planes.contains(&l), "closed": plan.closed.contains(&l),
         }));
     }
