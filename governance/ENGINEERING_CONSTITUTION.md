@@ -145,6 +145,12 @@ A change whose gain cannot be told apart from these is not committed.
   KiCad's DRC outright, and every board that fell. (Owner, 2026-11-26, "yes" to this as
   proposed: the test set had stood at 188 or 189 of 199 through three days of work while what
   was left open was on our own dense boards.)
+  **Amended 2026-11-30 (owner):** the two flex earrings, earring-v2a and rgb-earring, are not
+  goals ("the two ffc earrings are practically unroutable. i succeeded manually but routing
+  them is not a goal"). Their open counts are not a measure of a change and no work is done to
+  close them; they may still be routed to see that nothing breaks. The boards a change is
+  judged on are easy2350, pendant p1-66, the earring and p2-132-usb6, and the board the owner
+  has asked to be driven to closure is p2-132-usb6.
 - **C5. A board that fails DRC as its designer finished it is not tested on.** It proves nothing
   about a router, and its odd cases (pads closer than the rules, mask openings that meet, pads
   the designer left short of spokes) are not worked on.
@@ -161,6 +167,10 @@ A change whose gain cannot be told apart from these is not committed.
   acts only where that situation is found, and is measured on boards where it is absent.
 - **R4. Aim at the designers' picture.** Ours should read as designed: neighbours side by side,
   planes kept whole, short and direct. Compare the picture with the designer's before any count.
+  A round board is not by that alone a board to route in rings and spokes (owner, 2026-11-30:
+  "for round boards, i would not universally select radial routing. i would not focus on that
+  for our dense round boards"): rings are for a board like oasis_ledboard, parts on a circle
+  with room between them, and are not pursued on the pendants or the earrings.
 - **R5. One router library, two modes; GPL code never.** The old router's code is in this
   repository whole, on this repository's board model, beside the new router's: the new router
   is one mode and the old router another (`boardroom route --mode old`), and their code is

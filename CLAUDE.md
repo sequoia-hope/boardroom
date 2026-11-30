@@ -44,7 +44,10 @@ a board project (`template/CLAUDE.md` is the board-repo version).
   a new number at least every ten minutes or `--save-every SECONDS`, so a run stopped or killed
   has left what it had, and a run that ends leaves `trace.log`); `boardroom check <board.kicad_pcb>` gives our checker's faults and open
   connections. It is a prototype: judge a change to it on our own boards (`bench/tier.py ours`, each routed
-  in several shaken orders, `PLAN_JITTER=1..4`, KiCad's DRC beside ours: owner, 2026-11-26),
+  in several shaken orders, `PLAN_JITTER=1..4`, KiCad's DRC beside ours: owner, 2026-11-26;
+  the two flex earrings, earring-v2a and rgb-earring, are not goals and their counts are not
+  a measure, rings are not pursued on our dense round boards, and p2-132-usb6 is the board to
+  drive to closure: owner, 2026-11-30),
   with `bench/tier.py clean` as the guard that nothing got worse (the boards whose designer's
   own finished board passes KiCad's DRC: the owner's test set since 2026-11-22, and no design
   rule is relaxed to get a board through), and after a run rebuild the gallery the owner

@@ -58,6 +58,8 @@ BOARDS = [
 ]
 # Our own boards: (id, title, the board). Those not in this repository are copies in the lab
 # (LAB/ours/ID/, from the old router's jobs).
+# earring-v2a and rgb-earring are not goals (owner, 2026-11-30: "practically unroutable"): they
+# are routed to see that nothing breaks, and their open counts measure nothing.
 OURS = [
     ("easy2350", "easy2350: the RP2350 example board, four layers", paths.REPO / "examples/easy2350/hw/easy2350/a/easy2350.kicad_pcb"),
     ("pendant-p1-66", "Round pendant, parallelogram p1-66: four layers", paths.REPO / "fixtures/parallelogram-p1-66.kicad_pcb"),
