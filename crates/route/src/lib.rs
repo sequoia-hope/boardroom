@@ -18,7 +18,8 @@
 //! why); `WIRE_LOOSE` (in `wire`) tells, after each step of the last clean-up, the wires' ends
 //! that touch nothing and the vias that join one layer, and `WIRE_AT=X,Y,R[;X,Y,R...]` the wires
 //! and vias with a corner within R mm of each place; `WIRE_FIRST` (in `wire`) stops at the
-//! first plan and its drawing, with nothing laid again and no pours; `PLAN_JITTER=SEED` (in `plan`, for measuring only) shakes the order the
+//! first plan and its drawing, with nothing laid again and no pours; `WIRE_NUDGE` (in `wire`)
+//! tells each move of a via tried for a wire that could not be drawn, and what came of it; `PLAN_JITTER=SEED` (in `plan`, for measuring only) shakes the order the
 //! connections are planned in a little, so that a hard board can be routed several times over
 //! and a change judged against how far its result turns on the order alone. Copper text is shaped by `kicad-text` where
 //! `ULTRAROUTE_TEXT_HELPER` names it; without it text is boxes, which cover pads its letters do

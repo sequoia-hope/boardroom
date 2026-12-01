@@ -1652,6 +1652,60 @@ pub fn renew(board: &Board, plan: &mut Plan, renewed: Vec<(usize, Want)>) {
     relay(board, plan, which);
 }
 
+/// The plan with one of its vias (by its number among the triangulations' vias,
+/// [`Via::site`]) standing at `to` instead of where it stands: every layer is triangulated
+/// again with it there and the strands read off against the new triangles, each as the line
+/// it lay along, those that end in the via led to its new middle. None where a strand cannot
+/// be read so (the via would stand on it), where a gap would then hold more than its room, or
+/// where the checker does not pass the vias as they would stand. A hole in a pad stays where
+/// it is. (The owner, of the board finished by hand, 2026-11-25: room is made by nudging vias
+/// and tracks one by one toward free ground.)
+pub fn shift(board: &Board, plan: &Plan, site: usize, to: space::P) -> Option<Plan> {
+    shift_or(board, plan, site, to).ok()
+}
+
+/// [`shift`], and where the plan cannot be so, why not.
+pub fn shift_or(board: &Board, plan: &Plan, site: usize, to: space::P) -> Result<Plan, &'static str> {
+    let first = plan.sheets.first().ok_or("no layers")?;
+    let spots = first.space.spots.clone();
+    let mut vias = first.space.vias();
+    if site >= vias.len() || site < spots.holes.len() {
+        return Err("a hole in a pad stays");
+    }
+    vias[site].0 = to;
+    // The checker first: it is asked of one via, and the layers need not be made to hear no.
+    let standing = vias_of(&plan.sheets);
+    let moved = standing.iter().position(|v| v.site == site).ok_or("no strand ends in it")?;
+    let mut with = board.clone();
+    let ids: Vec<ItemId> = standing.iter().map(|v| with.insert(via_item(board, if v.site == site { to } else { v.at }, v.net))).collect();
+    if !board::check_item(&with, ids[moved]).is_empty() {
+        return Err("the checker faults the via there");
+    }
+    let layers: Vec<&Sheet> = plan.sheets.iter().collect();
+    let sheets: Vec<Result<Sheet, &'static str>> = side_by_side(layers, |sheet| {
+        let mut traces = carry::traces(board, sheet, &Some).ok_or("a strand ends on a via that is gone")?;
+        for trace in traces.iter_mut() {
+            if trace.strand.from == End::Site(site) {
+                trace.start = carry::Anchor::Via(site);
+                *trace.pts.first_mut().ok_or("a strand with no line")? = to;
+            }
+            if trace.strand.to == End::Site(site) {
+                trace.end = carry::Anchor::Via(site);
+                *trace.pts.last_mut().ok_or("a strand with no line")? = to;
+            }
+        }
+        carry::sheet_or_full(board, sheet.space.layer, &vias, &spots, &traces).map_err(|full| if full.is_empty() { "a strand cannot be read with the via there" } else { "a gap would hold more than its room" })
+    });
+    let sheets: Vec<Sheet> = sheets.into_iter().collect::<Result<_, _>>()?;
+    if !stand(board, &sheets) {
+        return Err("the checker faults a via beside it");
+    }
+    let mut out = plan.clone();
+    out.vias = vias_of(&sheets);
+    out.sheets = sheets;
+    Ok(out)
+}
+
 /// Lifts the connections numbered `which` and lays them again, and every connection the
 /// plan has no way for with them.
 fn relay(board: &Board, plan: &mut Plan, mut which: Vec<usize>) {

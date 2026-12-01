@@ -112,7 +112,12 @@ pub struct Course {
 /// same course, and a board planned again after a small change has most of its courses as
 /// they were.
 #[derive(Default)]
-pub struct Memo(std::collections::HashMap<String, Result<Path, usize>>);
+pub struct Memo(
+    std::collections::HashMap<String, Result<Path, usize>>,
+    /// The moves of a via already tried for a wire that could not be drawn: the wire's layer
+    /// and net, where the via stood and where it was moved to, in nm.
+    pub(crate) std::collections::HashSet<(usize, u32, [i64; 4])>,
+);
 
 impl Memo {
     /// [`chain`], searched for only where this course has not been before.

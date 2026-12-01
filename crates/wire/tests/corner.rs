@@ -135,6 +135,120 @@ const CROWDED: [Pad; 39] = [
     ("U3", "60", 'B', 4.2, 0.8375, 0.2, 0.875, 0.0, false, "SS"),
 ];
 
+/// The flash lines with more nets laid at random among the parts round them, cut down to what
+/// still shows it: a line from a capacitor to a pin of the chip's row whose way goes round a
+/// via of another net, between that via and the board's edge, and has no room there by a few
+/// hundredths of a millimetre.
+#[rustfmt::skip]
+const BY_A_VIA: [Pad; 51] = [
+    ("D94", "1", 'F', 4.525, 4.225, 0.45, 0.65, 0.0, false, "X"),
+    ("D94", "2", 'F', 4.525, 5.175, 0.45, 0.65, 0.0, false, "X"),
+    ("D94", "3", 'F', 5.775, 4.225, 0.45, 0.65, 0.0, false, "X"),
+    ("D94", "4", 'F', 5.775, 5.175, 0.45, 0.65, 0.0, false, "X"),
+    ("D84", "1", 'F', 0.825, 5.625, 0.45, 0.65, 0.0, false, "X"),
+    ("D84", "2", 'F', 0.825, 6.575, 0.45, 0.65, 0.0, false, "X"),
+    ("D84", "3", 'F', 2.075, 5.625, 0.45, 0.65, 0.0, false, "X"),
+    ("D84", "4", 'F', 2.075, 6.575, 0.45, 0.65, 0.0, false, "X"),
+    ("D95", "1", 'F', 4.525, 6.825, 0.45, 0.65, 0.0, false, "X"),
+    ("D95", "2", 'F', 4.525, 7.775, 0.45, 0.65, 0.0, false, "X"),
+    ("D95", "3", 'F', 5.775, 6.825, 0.45, 0.65, 0.0, false, "X"),
+    ("D95", "4", 'F', 5.775, 7.775, 0.45, 0.65, 0.0, false, "X"),
+    ("R14", "1", 'B', 6.9, 4.11, 0.54, 0.64, 90.0, true, "N0"),
+    ("R14", "2", 'B', 6.9, 3.09, 0.54, 0.64, 90.0, true, "N2"),
+    ("C22", "1", 'B', 6.7, 5.62, 0.56, 0.62, 270.0, true, "X"),
+    ("C22", "2", 'B', 6.7, 6.58, 0.56, 0.62, 270.0, true, "GND"),
+    ("C4", "1", 'B', 3.8, 3.57, 0.56, 0.62, 270.0, true, "N3"),
+    ("C4", "2", 'B', 3.8, 4.53, 0.56, 0.62, 270.0, true, "GND"),
+    ("R15", "1", 'B', 5.9, 4.11, 0.54, 0.64, 90.0, true, "N5"),
+    ("R15", "2", 'B', 5.9, 3.09, 0.54, 0.64, 90.0, true, "X"),
+    ("C13", "1", 'B', 4.9, 3.12, 0.56, 0.62, 270.0, true, "N0"),
+    ("C13", "2", 'B', 4.9, 4.08, 0.56, 0.62, 270.0, true, "GND"),
+    ("C3", "1", 'B', 2.58, 2.4, 0.56, 0.62, 180.0, true, "N2"),
+    ("C3", "2", 'B', 1.62, 2.4, 0.56, 0.62, 180.0, true, "GND"),
+    ("R16", "1", 'B', 4.5407, 2.0963, 0.54, 0.64, 180.0, true, "X"),
+    ("R16", "2", 'B', 3.5207, 2.0963, 0.54, 0.64, 180.0, true, "X"),
+    ("U6", "1", 'B', 2.73, 4.075, 0.1485, 0.1485, 180.0, false, "N4"),
+    ("U6", "2", 'B', 2.73, 4.725, 0.1485, 0.1485, 180.0, false, "GND"),
+    ("U6", "3", 'B', 1.87, 4.725, 0.1485, 0.1485, 180.0, false, "X"),
+    ("U6", "4", 'B', 1.87, 4.075, 0.1485, 0.1485, 180.0, false, "N6"),
+    ("U6", "5", 'B', 2.3, 4.4, 0.58, 0.58, 135.0, true, "GND"),
+    ("U4", "1", 'B', 5.255, 11.3, 0.75, 0.5, 90.0, true, "X"),
+    ("U4", "2", 'B', 3.985, 11.3, 0.75, 0.5, 90.0, true, "X"),
+    ("U4", "3", 'B', 2.715, 11.3, 0.75, 0.5, 90.0, true, "SD2"),
+    ("U4", "4", 'B', 1.445, 11.3, 0.75, 0.5, 90.0, true, "GND"),
+    ("U4", "5", 'B', 1.445, 5.9, 0.75, 0.5, 90.0, true, "SD0"),
+    ("U4", "6", 'B', 2.715, 5.9, 0.75, 0.5, 90.0, true, "SCLK"),
+    ("U4", "7", 'B', 3.985, 5.9, 0.75, 0.5, 90.0, true, "SD3"),
+    ("U4", "8", 'B', 5.255, 5.9, 0.75, 0.5, 90.0, true, "N4"),
+    ("C8", "1", 'B', 1.98, 0.4, 0.56, 0.62, 180.0, true, "N6"),
+    ("C8", "2", 'B', 1.02, 0.4, 0.56, 0.62, 180.0, true, "GND"),
+    ("U3", "1", 'B', 3.5625, 0.2, 0.875, 0.2, 0.0, false, "N5"),
+    ("U3", "52", 'B', 7.4, 0.8375, 0.2, 0.875, 0.0, true, "X"),
+    ("U3", "53", 'B', 7.0, 0.8375, 0.2, 0.875, 0.0, true, "N3"),
+    ("U3", "54", 'B', 6.6, 0.8375, 0.2, 0.875, 0.0, true, "X"),
+    ("U3", "55", 'B', 6.2, 0.8375, 0.2, 0.875, 0.0, true, "SD3"),
+    ("U3", "56", 'B', 5.8, 0.8375, 0.2, 0.875, 0.0, true, "SCLK"),
+    ("U3", "57", 'B', 5.4, 0.8375, 0.2, 0.875, 0.0, true, "SD0"),
+    ("U3", "58", 'B', 5.0, 0.8375, 0.2, 0.875, 0.0, true, "SD2"),
+    ("U3", "59", 'B', 4.6, 0.8375, 0.2, 0.875, 0.0, true, "X"),
+    ("U3", "60", 'B', 4.2, 0.8375, 0.2, 0.875, 0.0, false, "X"),
+];
+
+/// The same corner with other nets, cut down likewise: a wire that finds no path once the
+/// wires beside it in its gaps are drawn, and has one when it is drawn before them.
+#[rustfmt::skip]
+const LATE: [Pad; 49] = [
+    ("D93", "1", 'F', 4.525, 1.625, 0.45, 0.65, 0.0, false, "X"),
+    ("D93", "2", 'F', 4.525, 2.575, 0.45, 0.65, 0.0, false, "X"),
+    ("D93", "3", 'F', 5.775, 1.625, 0.45, 0.65, 0.0, false, "X"),
+    ("D93", "4", 'F', 5.775, 2.575, 0.45, 0.65, 0.0, false, "X"),
+    ("D83", "1", 'F', 0.825, 3.025, 0.45, 0.65, 0.0, false, "X"),
+    ("D83", "2", 'F', 0.825, 3.975, 0.45, 0.65, 0.0, false, "X"),
+    ("D83", "3", 'F', 2.075, 3.025, 0.45, 0.65, 0.0, false, "X"),
+    ("D83", "4", 'F', 2.075, 3.975, 0.45, 0.65, 0.0, false, "X"),
+    ("C5", "1", 'B', 7.02, 10.625, 0.9, 0.95, 90.0, true, "N8"),
+    ("C5", "2", 'B', 7.02, 9.075, 0.9, 0.95, 90.0, true, "GND"),
+    ("R14", "1", 'B', 6.9, 4.11, 0.54, 0.64, 90.0, true, "X"),
+    ("R14", "2", 'B', 6.9, 3.09, 0.54, 0.64, 90.0, true, "N1"),
+    ("C22", "1", 'B', 6.7, 5.62, 0.56, 0.62, 270.0, true, "X"),
+    ("C22", "2", 'B', 6.7, 6.58, 0.56, 0.62, 270.0, true, "GND"),
+    ("C4", "1", 'B', 3.8, 3.57, 0.56, 0.62, 270.0, true, "N7"),
+    ("C4", "2", 'B', 3.8, 4.53, 0.56, 0.62, 270.0, true, "GND"),
+    ("R15", "1", 'B', 5.9, 4.11, 0.54, 0.64, 90.0, true, "X"),
+    ("R15", "2", 'B', 5.9, 3.09, 0.54, 0.64, 90.0, true, "N0"),
+    ("C13", "1", 'B', 4.9, 3.12, 0.56, 0.62, 270.0, true, "N5"),
+    ("C13", "2", 'B', 4.9, 4.08, 0.56, 0.62, 270.0, true, "GND"),
+    ("C3", "1", 'B', 2.58, 2.4, 0.56, 0.62, 180.0, true, "N5"),
+    ("C3", "2", 'B', 1.62, 2.4, 0.56, 0.62, 180.0, true, "GND"),
+    ("R16", "1", 'B', 4.5407, 2.0963, 0.54, 0.64, 180.0, true, "SS"),
+    ("R16", "2", 'B', 3.5207, 2.0963, 0.54, 0.64, 180.0, true, "N4"),
+    ("U6", "1", 'B', 2.73, 4.075, 0.1485, 0.1485, 180.0, false, "N1"),
+    ("U6", "2", 'B', 2.73, 4.725, 0.1485, 0.1485, 180.0, false, "GND"),
+    ("U6", "3", 'B', 1.87, 4.725, 0.1485, 0.1485, 180.0, false, "N3"),
+    ("U6", "4", 'B', 1.87, 4.075, 0.1485, 0.1485, 180.0, false, "N8"),
+    ("U6", "5", 'B', 2.3, 4.4, 0.58, 0.58, 135.0, true, "GND"),
+    ("U4", "1", 'B', 5.255, 11.3, 0.75, 0.5, 90.0, true, "SS"),
+    ("U4", "2", 'B', 3.985, 11.3, 0.75, 0.5, 90.0, true, "X"),
+    ("U4", "3", 'B', 2.715, 11.3, 0.75, 0.5, 90.0, true, "X"),
+    ("U4", "4", 'B', 1.445, 11.3, 0.75, 0.5, 90.0, true, "GND"),
+    ("U4", "5", 'B', 1.445, 5.9, 0.75, 0.5, 90.0, true, "SD0"),
+    ("U4", "6", 'B', 2.715, 5.9, 0.75, 0.5, 90.0, true, "SCLK"),
+    ("U4", "7", 'B', 3.985, 5.9, 0.75, 0.5, 90.0, true, "SD3"),
+    ("U4", "8", 'B', 5.255, 5.9, 0.75, 0.5, 90.0, true, "N7"),
+    ("C8", "1", 'B', 1.98, 0.4, 0.56, 0.62, 180.0, true, "N4"),
+    ("C8", "2", 'B', 1.02, 0.4, 0.56, 0.62, 180.0, true, "GND"),
+    ("U3", "1", 'B', 3.5625, 0.2, 0.875, 0.2, 0.0, false, "X"),
+    ("U3", "52", 'B', 7.4, 0.8375, 0.2, 0.875, 0.0, true, "X"),
+    ("U3", "53", 'B', 7.0, 0.8375, 0.2, 0.875, 0.0, true, "N0"),
+    ("U3", "54", 'B', 6.6, 0.8375, 0.2, 0.875, 0.0, true, "N3"),
+    ("U3", "55", 'B', 6.2, 0.8375, 0.2, 0.875, 0.0, true, "SD3"),
+    ("U3", "56", 'B', 5.8, 0.8375, 0.2, 0.875, 0.0, true, "SCLK"),
+    ("U3", "57", 'B', 5.4, 0.8375, 0.2, 0.875, 0.0, true, "SD0"),
+    ("U3", "58", 'B', 5.0, 0.8375, 0.2, 0.875, 0.0, true, "X"),
+    ("U3", "59", 'B', 4.6, 0.8375, 0.2, 0.875, 0.0, true, "X"),
+    ("U3", "60", 'B', 4.2, 0.8375, 0.2, 0.875, 0.0, false, "SS"),
+];
+
 /// The pads as a board of four layers, the second a ground plane: tracks and clearances of
 /// 0.1 mm, vias of 0.3 mm with a 0.15 mm hole that keeps 0.2 mm from other copper.
 fn corner(pads: &[Pad]) -> Board {
@@ -287,4 +401,50 @@ fn a_connection_from_a_stub_lifted_for_a_via_in_a_pin_is_laid_again() {
         assert!(alone.is_empty(), "{alone:?}");
     }
     assert!(lifted > 0);
+}
+
+/// The first plan of the board, as a run makes it, and its drawing.
+fn drawn(board: &Board) -> (plan::Plan, wire::Drawing) {
+    let mut plan = plan::start(board);
+    plan::add(board, &mut plan, lines(board));
+    plan::tidy(board, &mut plan);
+    let drawing = wire::draw(board, &plan);
+    (plan, drawing)
+}
+
+/// A wire the drawing finds no path for, because a via of another net stands a few hundredths
+/// of a millimetre too near the line it must take: the via is moved that little away from the
+/// line, the strands that end in it following, and the wire is drawn. Without the move it is
+/// left undrawn, and its connection has to be laid again another way.
+#[test]
+fn a_wire_stuck_beside_a_via_is_drawn_once_the_via_is_moved_a_little() {
+    let board = corner(&BY_A_VIA);
+    let (mut plan, drawing) = drawn(&board);
+    assert_eq!(drawing.undrawn.len(), 1, "{:?}", drawing.undrawn.iter().map(|u| &u.why).collect::<Vec<_>>());
+    let vias: Vec<plan::space::P> = plan.vias.iter().map(|v| v.at).collect();
+    let drawing = wire::nudge(&board, &mut plan, drawing);
+    assert!(drawing.undrawn.is_empty(), "{:?}", drawing.undrawn.iter().map(|u| &u.why).collect::<Vec<_>>());
+    // One via moved, by a twentieth or a tenth of a millimetre, and nothing the checker faults.
+    let moved: Vec<f64> = plan.vias.iter().zip(&vias).map(|(v, &was)| plan::space::dist(v.at, was)).filter(|&d| d > 1e-9).collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0] < 0.1 + 1e-9, "{moved:?}");
+    let (with, ids) = wire::onto(&board, &plan, &drawing);
+    assert!(ids.iter().all(|&id| board::check_item(&with, id).is_empty()));
+}
+
+/// A wire with no path because the wires beside it were drawn first and lie, each within what
+/// the plan lets it, where this one has its only way: once laying again has not got it drawn,
+/// they are taken up, it is drawn, and they are drawn again round it, and no via is moved.
+/// Before, only a wire whose first path was faulted against its neighbours had them give way.
+#[test]
+fn a_wire_with_no_path_is_drawn_before_the_wires_beside_it() {
+    let board = corner(&LATE);
+    let (mut plan, drawing) = drawn(&board);
+    assert_eq!(drawing.undrawn.len(), 1, "{:?}", drawing.undrawn.iter().map(|u| &u.why).collect::<Vec<_>>());
+    let vias: Vec<plan::space::P> = plan.vias.iter().map(|v| v.at).collect();
+    let drawing = wire::nudge(&board, &mut plan, drawing);
+    assert!(drawing.undrawn.is_empty(), "{:?}", drawing.undrawn.iter().map(|u| &u.why).collect::<Vec<_>>());
+    assert_eq!(plan.vias.iter().map(|v| v.at).collect::<Vec<_>>(), vias);
+    let (with, ids) = wire::onto(&board, &plan, &drawing);
+    assert!(ids.iter().all(|&id| board::check_item(&with, id).is_empty()));
 }

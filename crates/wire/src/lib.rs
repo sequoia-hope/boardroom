@@ -8,7 +8,11 @@
 //! ([`chain`]). Each wire is then put to the exact checker; one it faults is not kept, and its
 //! connection is laid again another way ([`route`]). Where the first path found for a wire is
 //! faulted only against wires drawn before it, those are drawn again round it, if they can
-//! be ([`give_way`]).
+//! be ([`give_way`]). Two of the ways a board is routed ([`WAYS`]) go further: a wire that
+//! finds no path at all is drawn before the wires beside it in its gaps, and those again
+//! round it; and one still not drawn when its connection has been laid again as often as it
+//! may be has the vias at the gap it stuck in moved a little away from its line, one at a
+//! time, the strands that end in them following ([`nudged`]).
 //!
 //! A net with a pour is left to its pour: [`route`] plans and draws the other nets, fills the
 //! pours round them ([`board::Pours`]) and plans only what the pours leave apart, and again
@@ -484,11 +488,13 @@ pub fn draw(board: &Board, plan: &Plan) -> Drawing {
 /// [`draw`], and a picture of the course of one strand (a layer and a strand's number): what it
 /// keeps from, and the wire found.
 pub fn draw_watching(board: &Board, plan: &Plan, watch: Option<(usize, usize)>) -> (Drawing, Option<String>) {
-    draw_with(board, plan, watch, &mut chain::Memo::default())
+    draw_with(board, plan, watch, &mut chain::Memo::default(), false)
 }
 
-/// [`draw_watching`], with the chains found for courses drawn before.
-fn draw_with(board: &Board, plan: &Plan, watch: Option<(usize, usize)>, memo: &mut chain::Memo) -> (Drawing, Option<String>) {
+/// [`draw_watching`], with the chains found for courses drawn before. With `squeezed`, a wire
+/// that finds no path is drawn before the wires beside it ([`beside`]), and those again
+/// round it: how the squeezed ways draw ([`WAYS`]).
+fn draw_with(board: &Board, plan: &Plan, watch: Option<(usize, usize)>, memo: &mut chain::Memo, squeezed: bool) -> (Drawing, Option<String>) {
     let mut drawing = Drawing::default();
     let mut watched = None;
     // The board as it fills: every wire is put to the exact checker as it is drawn, and one it
@@ -534,13 +540,25 @@ fn draw_with(board: &Board, plan: &Plan, watch: Option<(usize, usize)>, memo: &m
         }
         let easel = Easel { board, plan, layer, sheet, vias: &vias, middle };
         for s in order {
-            match one(&easel, &mut work, &drawing.wires, &tracks, memo, s, None, &[], watch.filter(|w| *w == (layer, s)).map(|_| &mut watched)) {
+            match one(&easel, &mut work, &drawing.wires, &tracks, memo, s, &[], &[], watch.filter(|w| *w == (layer, s)).map(|_| &mut watched)) {
                 Drawn::Wire(wire, ids) => {
                     tracks.extend(ids.iter().map(|&id| (id, drawing.wires.len())));
                     drawing.wires.push(wire);
                 }
                 Drawn::Not(undrawn, first) => {
-                    let gave = first.is_some_and(|(pts, in_the_way)| give_way(&easel, &mut work, &mut drawing, &mut tracks, memo, s, pts, &in_the_way));
+                    let mut gave = first.is_some_and(|(pts, in_the_way)| give_way(&easel, &mut work, &mut drawing, &mut tracks, memo, s, Some(pts), &in_the_way));
+                    // With no path at all: the wires drawn already in the gaps it crosses
+                    // are taken up, it is drawn first, and they are drawn again round it;
+                    // those right beside it alone, and then all of them.
+                    if !gave && squeezed {
+                        for all in [false, true] {
+                            let beside = beside(sheet, s, layer, &drawing.wires, all);
+                            if !beside.is_empty() && give_way(&easel, &mut work, &mut drawing, &mut tracks, memo, s, None, &beside) {
+                                gave = true;
+                                break;
+                            }
+                        }
+                    }
                     if !gave {
                         drawing.undrawn.push(undrawn);
                     }
@@ -574,10 +592,10 @@ enum Drawn {
 
 /// Draws strand `s` on `work`, the board with `wires` on it (`tracks` tells which wire each
 /// track is a piece of): its tracks are left on the board if the checker passes them. The
-/// wire numbered `skip` is taken as not there (it is off the board, to be drawn again), and
+/// wires numbered `skip` are taken as not there (they are off the board, to be drawn again), and
 /// the wire is told of `told` before it is first drawn.
 #[allow(clippy::too_many_arguments)]
-fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId, usize>, memo: &mut chain::Memo, s: usize, skip: Option<usize>, told: &[&Wire], watched: Option<&mut Option<String>>) -> Drawn {
+fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId, usize>, memo: &mut chain::Memo, s: usize, skip: &[usize], told: &[&Wire], watched: Option<&mut Option<String>>) -> Drawn {
     let Easel { board, plan, layer, sheet, vias, middle } = *easel;
     let mut watched = watched;
     let strand = &sheet.strands[s];
@@ -586,7 +604,7 @@ fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId,
     };
     // The wires already drawn that the plan has in a gap with this one: their bends
     // hold lines right beside them, for this wire to run along where it can.
-    for (_, other) in wires.iter().enumerate().filter(|(w, other)| other.layer == layer && Some(*w) != skip) {
+    for (_, other) in wires.iter().enumerate().filter(|(w, other)| other.layer == layer && !skip.contains(w)) {
         if let Some((side, r)) = neighbour(board, sheet, s, &course, other, true) {
             course.beside.extend(other.pts.windows(2).map(|w| (w[0], w[1], r, side)));
             keep_off(board, sheet, s, &mut course, other);
@@ -738,13 +756,35 @@ fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId,
     }
 }
 
-/// Draws strand `s` along `pts`, the first path found for it, by having the wires in its way
+/// The wires of `wires` on `layer` that lie in a gap strand `s` crosses, by their numbers:
+/// those right beside it there, or with `all` every one of them.
+fn beside(sheet: &Sheet, s: usize, layer: usize, wires: &[Wire], all: bool) -> Vec<usize> {
+    let mut strands: Vec<usize> = Vec::new();
+    for (k, &e) in sheet.strands[s].crossings.iter().enumerate() {
+        let on = &sheet.on[e];
+        let Some(at) = on.iter().position(|&x| x == (s, k)) else { continue };
+        if all {
+            strands.extend(on.iter().map(|x| x.0));
+        } else {
+            strands.extend(at.checked_sub(1).map(|i| on[i].0));
+            strands.extend(on.get(at + 1).map(|x| x.0));
+        }
+    }
+    strands.sort_unstable();
+    strands.dedup();
+    let mut out: Vec<usize> = wires.iter().enumerate().filter(|(_, w)| w.layer == layer && w.strand != s && strands.contains(&w.strand)).map(|(i, _)| i).collect();
+    out.sort_unstable();
+    out
+}
+
+/// Draws strand `s`, along `pts`, the first path found for it, or with no path given as it
+/// comes out once they are gone, by having the wires in its way
 /// drawn again round it: each wire is drawn alone, and one drawn earlier may lie, within
 /// what the plan lets it, where a later one has its only way (a wire that comes onto its pad
 /// down the middle of the row, where the wire of the next pad has to leave). Whether that
 /// was done: if any of those wires cannot be drawn again, all is left as it was.
 #[allow(clippy::too_many_arguments)]
-fn give_way(easel: &Easel, work: &mut Board, drawing: &mut Drawing, tracks: &mut HashMap<ItemId, usize>, memo: &mut chain::Memo, s: usize, pts: Vec<P>, in_the_way: &[usize]) -> bool {
+fn give_way(easel: &Easel, work: &mut Board, drawing: &mut Drawing, tracks: &mut HashMap<ItemId, usize>, memo: &mut chain::Memo, s: usize, pts: Option<Vec<P>>, in_the_way: &[usize]) -> bool {
     let Easel { layer, sheet, .. } = *easel;
     let strand = &sheet.strands[s];
     // Off the board: the wires in its way.
@@ -757,14 +797,44 @@ fn give_way(easel: &Easel, work: &mut Board, drawing: &mut Drawing, tracks: &mut
     }
     let before: Vec<(usize, Wire)> = in_the_way.iter().map(|&w| (w, drawing.wires[w].clone())).collect();
     let n = drawing.wires.len();
-    let ids = lay(work, &pts, strand, layer);
-    let mut done = ids.iter().all(|&id| board::check_item(work, id).is_empty());
+    // Along the path given; with none, as it comes out with those wires gone.
+    let found = pts.is_none();
+    let mut done = match pts {
+        Some(pts) => {
+            let ids = lay(work, &pts, strand, layer);
+            let passed = ids.iter().all(|&id| board::check_item(work, id).is_empty());
+            if passed {
+                tracks.extend(ids.iter().map(|&id| (id, n)));
+                drawing.wires.push(Wire { layer, strand: s, net: strand.net, width: strand.width, pts, as_planned: false });
+            } else {
+                for &id in &ids {
+                    work.remove(id);
+                }
+            }
+            passed
+        }
+        None => match one(easel, work, &drawing.wires, tracks, memo, s, in_the_way, &[], None) {
+            Drawn::Wire(wire, ids) if !wire.as_planned => {
+                tracks.extend(ids.iter().map(|&id| (id, n)));
+                drawing.wires.push(wire);
+                true
+            }
+            Drawn::Wire(_, ids) => {
+                for &id in &ids {
+                    work.remove(id);
+                }
+                false
+            }
+            Drawn::Not(..) => false,
+        },
+    };
     if done {
-        tracks.extend(ids.iter().map(|&id| (id, n)));
-        drawing.wires.push(Wire { layer, strand: s, net: strand.net, width: strand.width, pts, as_planned: false });
-        for &w in in_the_way {
+        for (i, &w) in in_the_way.iter().enumerate() {
             let new = drawing.wires[n].clone();
-            match one(easel, work, &drawing.wires, tracks, memo, drawing.wires[w].strand, Some(w), &[&new], None) {
+            // Those still to be drawn again are not there; with a path given, as it was
+            // before there was any other way: only the one being drawn is not.
+            let gone: &[usize] = if found { &in_the_way[i..] } else { std::slice::from_ref(&in_the_way[i]) };
+            match one(easel, work, &drawing.wires, tracks, memo, drawing.wires[w].strand, gone, &[&new], None) {
                 Drawn::Wire(wire, ids) => {
                     tracks.extend(ids.iter().map(|&id| (id, w)));
                     drawing.wires[w] = wire;
@@ -774,10 +844,6 @@ fn give_way(easel: &Easel, work: &mut Board, drawing: &mut Drawing, tracks: &mut
                     break;
                 }
             }
-        }
-    } else {
-        for &id in &ids {
-            work.remove(id);
         }
     }
     if done {
@@ -1062,7 +1128,179 @@ fn holed(board: &Board, plan: &mut Plan, said: &dyn Fn(&str, &Plan, Option<&Draw
     }
 }
 
-fn settle(board: &Board, plan: &mut Plan, memo: &mut chain::Memo, said: &dyn Fn(&str, &Plan, Option<&Drawing>), stop: &AtomicBool) -> Drawing {
+/// How near the gap a wire stuck in a via stands that is moved to let the wire through, mm,
+/// how many of them are tried, the nearest first, and how far each is moved, mm.
+const NUDGE_NEAR: f64 = 0.3;
+const NUDGE_VIAS: usize = 4;
+const NUDGE_STEPS: [f64; 2] = [0.05, 0.1];
+
+/// What laying connections again has not got drawn, got in where it is: the plan is drawn
+/// again with each wire that finds no path drawn before the wires beside it, those then drawn
+/// round it ([`draw_with`]), and then again with a via moved a little, for as long as that
+/// leaves fewer wires undrawn: for each wire that could not be drawn, the vias that stand at the gap it stuck in are
+/// moved, one at a time, a step straight away from the line the wire was to take, or half
+/// a right angle to either side of that, the strands that end in the via following
+/// ([`plan::shift`]), and the whole plan is drawn again with it there. The first move after
+/// which fewer wires are undrawn is kept, and the wires then left are gone through again.
+/// A move tried for a wire is not tried for it again in the same run.
+/// (The owner finished parallelogram p2-132-usb6 by hand, 2026-11-24, by such moves: vias
+/// and the tracks on them shifted a little toward free ground, the routing otherwise kept.)
+fn nudged(board: &Board, plan: &mut Plan, mut drawing: Drawing, memo: &mut chain::Memo, said: &dyn Fn(&str, &Plan, Option<&Drawing>), stop: &AtomicBool) -> Drawing {
+    // `WIRE_NUDGE`: each move tried is told, with what came of it.
+    let tell = std::env::var("WIRE_NUDGE").is_ok();
+    // First with nothing moved: each wire with no path drawn before the wires beside it.
+    let squeezed = draw_with(board, plan, None, memo, true).0;
+    if squeezed.undrawn.len() < drawing.undrawn.len() {
+        drawing = squeezed;
+        said("drawn again, wires with no path before those beside them", plan, Some(&drawing));
+    }
+    if drawing.undrawn.is_empty() {
+        return drawing;
+    }
+    loop {
+        let before = drawing.undrawn.len();
+        let mut better: Option<(Plan, Drawing, String)> = None;
+        'wires: for u in &drawing.undrawn {
+            let Some(gap) = u.gap else { continue };
+            let holes = plan.sheets.first().map_or(0, |s| s.space.spots.holes.len());
+            let mut near: Vec<(f64, usize, P, u32)> = plan.vias.iter().filter(|v| v.site >= holes).map(|v| (chain::point_segment(v.at, gap[0], gap[1]), v.site, v.at, v.net)).filter(|v| v.0 < NUDGE_NEAR).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            near.truncate(NUDGE_VIAS);
+            for (_, site, at, net) in near {
+                // The place of the wire's line nearest the via: the via moves away from it.
+                let line: Vec<P> = if u.refused.len() > 1 { u.refused.clone() } else { gap.to_vec() };
+                let nearest = line
+                    .windows(2)
+                    .map(|w| {
+                        let d = sub(w[1], w[0]);
+                        let l2 = dot(d, d);
+                        let t = if l2 > 0.0 { (dot(sub(at, w[0]), d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        [w[0][0] + d[0] * t, w[0][1] + d[1] * t]
+                    })
+                    .min_by(|a, b| plan::space::dist(*a, at).total_cmp(&plan::space::dist(*b, at)));
+                let Some(from) = nearest else { continue };
+                let away = plan::space::dist(from, at);
+                if away < 1e-6 {
+                    continue;
+                }
+                let out = [(at[0] - from[0]) / away, (at[1] - from[1]) / away];
+                let h = std::f64::consts::FRAC_1_SQRT_2;
+                for step in NUDGE_STEPS {
+                    for dir in [out, [(out[0] - out[1]) * h, (out[0] + out[1]) * h], [(out[0] + out[1]) * h, (out[1] - out[0]) * h]] {
+                        if stop.load(Ordering::Relaxed) {
+                            return drawing;
+                        }
+                        let to = [at[0] + dir[0] * step, at[1] + dir[1] * step];
+                        let nm = |x: f64| (x * 1e6).round() as i64;
+                        if !memo.1.insert((u.layer, u.net, [nm(at[0]), nm(at[1]), nm(to[0]), nm(to[1])])) {
+                            continue;
+                        }
+                        let trial = match plan::shift_or(board, plan, site, to) {
+                            Ok(trial) => trial,
+                            Err(why) => {
+                                if tell {
+                                    eprintln!("WIRE_NUDGE {} via at {at:?} to {to:?}: not held: {why}", board.net_name(u.net));
+                                }
+                                continue;
+                            }
+                        };
+                        // Drawing the whole plan again is most of the work: only where the
+                        // wire itself can be drawn with the via there.
+                        if !worth(board, plan, &trial, &drawing, memo, site, u) {
+                            if tell {
+                                eprintln!("WIRE_NUDGE {} via at {at:?} to {to:?}: the wire is not drawn even so", board.net_name(u.net));
+                            }
+                            continue;
+                        }
+                        let drawn = draw_with(board, &trial, None, memo, true).0;
+                        if tell {
+                            eprintln!("WIRE_NUDGE {} via at {at:?} to {to:?}: {} undrawn, were {before}", board.net_name(u.net), drawn.undrawn.len());
+                        }
+                        if drawn.undrawn.len() < before {
+                            let what = format!("a via of {} moved from ({:.3}, {:.3}) to ({:.3}, {:.3}) for a wire of {}, drawn", board.net_name(net), at[0], at[1], to[0], to[1], board.net_name(u.net));
+                            better = Some((trial, drawn, what));
+                            break 'wires;
+                        }
+                    }
+                }
+            }
+        }
+        let Some((moved, drawn, what)) = better else { return drawing };
+        (*plan, drawing) = (moved, drawn);
+        said(&what, plan, Some(&drawing));
+    }
+}
+
+/// Whether a via's move is worth drawing the whole plan again for: `trial` is the plan `was`
+/// with the via numbered `site` moved, `drawing` what was drawn of `was`, and `u` a wire of
+/// it that could not be drawn. On the board as it is drawn, with the via where it would
+/// stand and without the wires that end in the via or that its new place is too near (they
+/// would be drawn again), whether the wire can be drawn. A move this does not pass is not
+/// tried further; one it passes is still judged by the whole plan drawn again. (Asking that
+/// those wires could each be drawn again round it as well refused moves the whole drawing
+/// then made good: the wire in `crates/wire/tests/corner.rs`.)
+fn worth(board: &Board, was: &Plan, trial: &Plan, drawing: &Drawing, memo: &mut chain::Memo, site: usize, u: &Undrawn) -> bool {
+    // A sheet read off again numbers its strands as they were laid, in their order.
+    let renumber: Vec<HashMap<usize, usize>> = was.sheets.iter().map(|s| s.laid().enumerate().map(|(new, old)| (old, new)).collect()).collect();
+    let mut wires: Vec<Wire> = Vec::with_capacity(drawing.wires.len());
+    for w in &drawing.wires {
+        let Some(&strand) = renumber[w.layer].get(&w.strand) else { return false };
+        wires.push(Wire { strand, ..w.clone() });
+    }
+    let Some(&stuck) = renumber[u.layer].get(&u.strand) else { return false };
+    let mut work = board.clone();
+    let all = (1u64 << board.layers.len()) - 1;
+    let mut vias: HashMap<ItemId, usize> = HashMap::new();
+    let mut moved = None;
+    for v in &trial.vias {
+        let c = nm(v.at);
+        let (r, drill) = plan::via_size(board, v.net);
+        let id = work.insert(Item { kind: Kind::Via, net: v.net, layers: all, shape: Shape::Capsule { a: c, b: c, r }, hole: Some((c, drill)), locked: false, span: None });
+        vias.insert(id, v.site);
+        if v.site == site {
+            moved = Some(id);
+        }
+    }
+    let Some(moved) = moved else { return false };
+    // The wires as they are drawn, but for those that end in the via: those follow it.
+    let mut tracks: HashMap<ItemId, usize> = HashMap::new();
+    let mut gone: Vec<usize> = Vec::new();
+    for (i, w) in wires.iter().enumerate() {
+        let Some(strand) = trial.sheets[w.layer].strands.get(w.strand) else { return false };
+        if strand.from == End::Site(site) || strand.to == End::Site(site) {
+            gone.push(i);
+            continue;
+        }
+        tracks.extend(lay(&mut work, &w.pts, strand, w.layer).into_iter().map(|id| (id, i)));
+    }
+    // Nor those its new place is too near; too near anything else, and the move is no good.
+    for fault in board::check_item(&work, moved) {
+        for id in [Some(fault.a), fault.b].into_iter().flatten().filter(|&id| id != moved) {
+            match tracks.get(&id) {
+                Some(&w) => gone.push(w),
+                None => return false,
+            }
+        }
+    }
+    gone.sort_unstable();
+    gone.dedup();
+    let off: Vec<ItemId> = tracks.iter().filter(|x| gone.contains(x.1)).map(|x| *x.0).collect();
+    for id in off {
+        work.remove(id);
+        tracks.remove(&id);
+    }
+    let easel = Easel { board, plan: trial, layer: u.layer, sheet: &trial.sheets[u.layer], vias: &vias, middle: polar::middle(board) };
+    matches!(one(&easel, &mut work, &wires, &tracks, memo, stuck, &gone, &[], None), Drawn::Wire(..))
+}
+
+/// A plan's drawing with what it could not draw got in where that can be ([`nudged`]): each
+/// such wire drawn before the wires beside it, and then the vias beside those still not
+/// drawn moved a little. The plan is left with its vias where they then stand.
+pub fn nudge(board: &Board, plan: &mut Plan, drawing: Drawing) -> Drawing {
+    nudged(board, plan, drawing, &mut chain::Memo::default(), &|_, _, _| (), &AtomicBool::new(false))
+}
+
+fn settle(board: &Board, plan: &mut Plan, memo: &mut chain::Memo, said: &dyn Fn(&str, &Plan, Option<&Drawing>), stop: &AtomicBool, squeezed: bool) -> Drawing {
     let mut best: Option<(usize, Plan, Drawing)> = None;
     // A round that only made wires narrower is not counted: a few of those.
     let (mut rounds, mut more) = (0, NARROWER);
@@ -1073,7 +1311,7 @@ fn settle(board: &Board, plan: &mut Plan, memo: &mut chain::Memo, said: &dyn Fn(
         rounds += 1;
         // A stub nothing starts from is not drawn.
         plan::tidy(board, plan);
-        let drawing = draw_with(board, plan, None, memo).0;
+        let drawing = draw_with(board, plan, None, memo, squeezed).0;
         said("drawn", plan, Some(&drawing));
         let open = plan.left.len() + drawing.undrawn.len();
         let stuck: Vec<(usize, plan::space::GapKey)> =
@@ -1095,6 +1333,10 @@ fn settle(board: &Board, plan: &mut Plan, memo: &mut chain::Memo, said: &dyn Fn(
     }
     let (_, kept, drawing) = best.unwrap_or_else(|| (0, plan.clone(), Drawing::default()));
     *plan = kept;
+    // What laying again has not got drawn: the vias beside it are moved a little.
+    if squeezed && !drawing.undrawn.is_empty() {
+        return nudged(board, plan, drawing, memo, said, stop);
+    }
     drawing
 }
 
@@ -1359,19 +1601,30 @@ fn tied(board: &Board, plan: &Plan, mut drawing: Drawing, before: &[(ItemId, usi
 /// vias may, is routed with those parts' ways out settled first as well ([`plan::escape`]),
 /// twice: with a row of vias a little way out for each row of such a part's pads, one for
 /// each pad in the pads' order ([`plan::Fan::Spread`]), and with each pad's via at its tip
-/// ([`plan::Fan::Tight`]); the connections then from via to via. The one with fewest
-/// connections open is kept (the first of them where two tie). The three are worked out side
-/// by side, on a thread each, and the two fanned out are dropped where the first comes out
-/// whole. Which is kept follows from what each comes to and never from which thread was
-/// quicker ([`Race`]): a board routed again comes out the same.
+/// ([`plan::Fan::Tight`]); the connections then from via to via. And each of those two again
+/// squeezed ([`WAYS`]): a wire that finds no path drawn before the wires beside it, and the
+/// vias beside what is still not drawn moved a little. The one with fewest connections open
+/// is kept (the first of them where two tie). The five are worked out side by side, on a
+/// thread each, and the four fanned out are dropped where the first comes out whole. Which
+/// is kept follows from what each comes to and never from which thread was quicker
+/// ([`Race`]): a board routed again comes out the same.
 pub fn route(board: &Board) -> (Plan, Drawing) {
     route_watched(board, &|_| (), &|way, why| eprintln!("wire: the {} way crashed and is left out: {why}", WAYS[way]))
 }
 
 /// What the ways of [`route`] are called where a run tells of them: the first, with a row of
-/// vias a little way out of each fine-pitch part ([`plan::Fan::Spread`]), and with a via at
-/// each pin's tip ([`plan::Fan::Tight`]).
-pub const WAYS: [&str; 3] = ["first", "spread", "tips"];
+/// vias a little way out of each fine-pitch part ([`plan::Fan::Spread`]), with a via at
+/// each pin's tip ([`plan::Fan::Tight`]), and each of those two again squeezed: every wire
+/// that finds no path drawn before the wires beside it, and the vias beside what is still
+/// not drawn moved a little ([`nudged`]).
+///
+/// The squeezed ways are ways of their own, and not how the others are drawn, because what
+/// they come to is another board and not always a better one (2026-11-30 and 12-01, with
+/// every way squeezed: parallelogram p2-132-usb6 with filled vias 1, 9, 3, 0, 10 connections
+/// open over five orders against 5, 6, 12, 11, 9, but easy2350 2 or 4 to 5 over thirteen
+/// against a steady 3, and pendant p1-66 12 over five against 7). Side by side the one with
+/// fewest open is kept, and a way that ties with an earlier one is not.
+pub const WAYS: [&str; 5] = ["first", "spread", "tips", "spread2", "tips2"];
 
 /// One stage of a run come to its end: which way it is of ([`WAYS`]), how long that way has
 /// been at work, what was done, and the plan as it then stands, with its drawing where the
@@ -1397,7 +1650,7 @@ pub struct Step<'a> {
 /// every way has panicked does the first one's panic go on.
 pub fn route_watched(board: &Board, watch: &(dyn Fn(&Step) + Sync), crashed: &dyn Fn(usize, &str)) -> (Plan, Drawing) {
     if std::env::var("WIRE_FIRST").is_ok() {
-        let (plan, drawing) = route_with(board, None, &AtomicBool::new(false), &|_| (), watch).unwrap_or_else(|| (plan::start(board), Drawing::default()));
+        let (plan, drawing) = route_with(board, None, false, &AtomicBool::new(false), &|_| (), watch).unwrap_or_else(|| (plan::start(board), Drawing::default()));
         let drawing = without_spare(board, &plan, drawing);
         let (plan, drawing) = loose::loose(board, &plan, &drawing);
         let (plan, drawing, _) = hops::hops(board, plan, drawing);
@@ -1411,8 +1664,8 @@ pub fn route_watched(board: &Board, watch: &(dyn Fn(&Step) + Sync), crashed: &dy
     let race = Race::default();
     let (plain, fanned) = std::thread::scope(|scope| {
         let race = &race;
-        let fanned: Vec<_> = [plan::Fan::Spread, plan::Fan::Tight].into_iter().enumerate().map(|(i, fan)| scope.spawn(move || race.run(i + 1, |told| route_with(board, Some(fan), &race.stop[i + 1], told, watch)))).collect();
-        let plain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| race.run(0, |told| route_with(board, None, &race.stop[0], told, watch))));
+        let fanned: Vec<_> = [(plan::Fan::Spread, false), (plan::Fan::Tight, false), (plan::Fan::Spread, true), (plan::Fan::Tight, true)].into_iter().enumerate().map(|(i, (fan, squeezed))| scope.spawn(move || race.run(i + 1, |told| route_with(board, Some(fan), squeezed, &race.stop[i + 1], told, watch)))).collect();
+        let plain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| race.run(0, |told| route_with(board, None, false, &race.stop[0], told, watch))));
         let still = plain.as_ref().ok().and_then(|p| p.as_ref()).map(|p| open(board, &p.0, &p.1));
         if still == Some(0) {
             race.whole();
@@ -1505,7 +1758,7 @@ const BEHIND: usize = 3;
 /// rounds to be judged ([`Race::whole`]), and ends the others only if it is still in then.
 #[derive(Default)]
 struct Race {
-    stop: [AtomicBool; 3],
+    stop: [AtomicBool; WAYS.len()],
     state: std::sync::Mutex<Judged>,
     /// Woken whenever a way has told something: what [`Race::whole`] waits on.
     told: std::sync::Condvar,
@@ -1514,9 +1767,9 @@ struct Race {
 #[derive(Default)]
 struct Judged {
     /// Each way's connections open, round by round.
-    open: [Vec<usize>; 3],
-    done: [bool; 3],
-    dropped: [bool; 3],
+    open: [Vec<usize>; WAYS.len()],
+    done: [bool; WAYS.len()],
+    dropped: [bool; WAYS.len()],
     /// The last round judged.
     round: usize,
     /// The first way came out whole and is kept: nothing more is judged.
@@ -1541,7 +1794,7 @@ impl Judged {
             Some((round, _)) => self.round + 1 >= round,
             None => self.open[0].is_empty(),
         };
-        (judged || (1..3).all(|w| self.done[w] || self.dropped[w])).then_some(true)
+        (judged || (1..WAYS.len()).all(|w| self.done[w] || self.dropped[w])).then_some(true)
     }
 }
 
@@ -1571,8 +1824,8 @@ impl Race {
         self.told.notify_all();
         loop {
             let round = s.round + 1;
-            let ways: Vec<usize> = (0..3).filter(|&w| !s.dropped[w] && !s.open[w].is_empty()).collect();
-            let all_there = (0..3).all(|w| s.dropped[w] || s.done[w] || s.open[w].len() > round);
+            let ways: Vec<usize> = (0..WAYS.len()).filter(|&w| !s.dropped[w] && !s.open[w].is_empty()).collect();
+            let all_there = (0..WAYS.len()).all(|w| s.dropped[w] || s.done[w] || s.open[w].len() > round);
             if !all_there || !ways.iter().any(|&w| s.open[w].len() > round) {
                 break;
             }
@@ -1581,7 +1834,7 @@ impl Race {
             let behind: Vec<(usize, usize)> = ways.into_iter().map(|w| (w, fewest(w))).filter(|&(_, open)| open > least + least / 4 + BEHIND).collect();
             for (w, open) in behind {
                 if std::env::var("WIRE_TIMES").is_ok() {
-                    eprintln!("           {} dropped at round {round} of the pours: {open} open at its fewest, {least} the least", ["the first way", "ways out first", "ways out at the tips"][w]);
+                    eprintln!("           {} dropped at round {round} of the pours: {open} open at its fewest, {least} the least", format_args!("the {} way", WAYS[w]));
                 }
                 s.dropped[w] = true;
                 self.stop[w].store(true, Ordering::Relaxed);
@@ -1590,7 +1843,7 @@ impl Race {
         }
     }
 
-    fn dropped(&self) -> [bool; 3] {
+    fn dropped(&self) -> [bool; WAYS.len()] {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).dropped
     }
 
@@ -1644,7 +1897,7 @@ fn without_spare(board: &Board, plan: &Plan, drawing: Drawing) -> Drawing {
 
 /// [`route`] one way: with the fine-pitch parts' ways out settled first, or without. None
 /// where there is no such part.
-fn route_with(board: &Board, fan: Option<plan::Fan>, stop: &AtomicBool, told: &dyn Fn(Option<usize>), watch: &(dyn Fn(&Step) + Sync)) -> Option<(Plan, Drawing)> {
+fn route_with(board: &Board, fan: Option<plan::Fan>, squeezed: bool, stop: &AtomicBool, told: &dyn Fn(Option<usize>), watch: &(dyn Fn(&Step) + Sync)) -> Option<(Plan, Drawing)> {
     let mut poured: Vec<u32> = board.zone_areas.iter().filter(|z| !z.kept && z.net != 0).map(|z| z.net).collect();
     poured.sort_unstable();
     poured.dedup();
@@ -1656,7 +1909,7 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, stop: &AtomicBool, told: &d
         None => 0,
         Some(plan::Fan::Spread) => 1,
         Some(plan::Fan::Tight) => 2,
-    };
+    } + if squeezed { 2 } else { 0 };
     // Whether the nets left to their pours are still to be planned: until the pours' first
     // round, the plan holds none of their connections.
     let pours_to_come = std::cell::Cell::new(!poured.is_empty());
@@ -1666,7 +1919,7 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, stop: &AtomicBool, told: &d
         }
         watch(&Step { way, seconds: clock.elapsed().as_secs_f64(), what, plan, drawing, pours_to_come: pours_to_come.get() });
         if times {
-            eprintln!("{:7.2} s  {}{what}: {} strands, {} vias, {} left{}", clock.elapsed().as_secs_f64(), match fan { Some(plan::Fan::Spread) => "ways out first, ", Some(plan::Fan::Tight) => "ways out at the tips, ", None => "" }, plan.sheets.iter().map(|s| s.laid().count()).sum::<usize>(), plan.vias.len(), plan.left.len(), drawing.map_or(String::new(), |d| format!(", {} drawn, {} not", d.wires.len(), d.undrawn.len())));
+            eprintln!("{:7.2} s  {}{what}: {} strands, {} vias, {} left{}", clock.elapsed().as_secs_f64(), match way { 1 => "ways out first, ", 2 => "ways out at the tips, ", 3 => "ways out first, squeezed, ", 4 => "ways out at the tips, squeezed, ", _ => "" }, plan.sheets.iter().map(|s| s.laid().count()).sum::<usize>(), plan.vias.len(), plan.left.len(), drawing.map_or(String::new(), |d| format!(", {} drawn, {} not", d.wires.len(), d.undrawn.len())));
             if std::env::var("WIRE_LEFT").is_ok() {
                 let pad = |id: ItemId| match board.item(id).map(|it| &it.kind) {
                     Some(board::Kind::Pad { footprint, number, .. }) => format!("{}-{number}", board.footprints[*footprint].reference),
@@ -1703,15 +1956,15 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, stop: &AtomicBool, told: &d
     // the plan lays that cannot be drawn.
     if std::env::var("WIRE_FIRST").is_ok() {
         plan::tidy(board, &mut plan);
-        let drawing = draw_with(board, &plan, None, &mut memo).0;
+        let drawing = draw_with(board, &plan, None, &mut memo, false).0;
         said("drawn", &plan, Some(&drawing));
         return Some((plan, drawing));
     }
-    let mut drawing = settle(board, &mut plan, &mut memo, &said, stop);
+    let mut drawing = settle(board, &mut plan, &mut memo, &said, stop, squeezed);
     if poured.is_empty() {
         return Some((plan, drawing));
     }
-    drawing = pour(board, &mut plan, drawing, &poured, &mut memo, &said, stop, &|open| told(Some(open)));
+    drawing = pour(board, &mut plan, drawing, &poured, &mut memo, &said, stop, &|open| told(Some(open)), squeezed);
     drawing = stitched(board, &plan, drawing, &poured);
     told(None);
     if stopped() {
@@ -1730,8 +1983,8 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, stop: &AtomicBool, told: &d
         }
         let mut other = plan.clone();
         plan::bar(board, &mut other, &bars);
-        let redrawn = settle(board, &mut other, &mut memo, &said, stop);
-        let redrawn = pour(board, &mut other, redrawn, &poured, &mut memo, &said, stop, &|_| ());
+        let redrawn = settle(board, &mut other, &mut memo, &said, stop, squeezed);
+        let redrawn = pour(board, &mut other, redrawn, &poured, &mut memo, &said, stop, &|_| (), squeezed);
         let redrawn = stitched(board, &other, redrawn, &poured);
         if stopped() {
             return None;
@@ -1750,7 +2003,7 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, stop: &AtomicBool, told: &d
 /// connection laid before it ends in. A round may leave more open than it found: the plan and
 /// the drawing are left as they were when fewest connections were open.
 #[allow(clippy::too_many_arguments)]
-fn pour(board: &Board, plan: &mut Plan, mut drawing: Drawing, poured: &[u32], memo: &mut chain::Memo, said: &dyn Fn(&str, &Plan, Option<&Drawing>), stop: &AtomicBool, told: &dyn Fn(usize)) -> Drawing {
+fn pour(board: &Board, plan: &mut Plan, mut drawing: Drawing, poured: &[u32], memo: &mut chain::Memo, said: &dyn Fn(&str, &Plan, Option<&Drawing>), stop: &AtomicBool, told: &dyn Fn(usize), squeezed: bool) -> Drawing {
     // The connection the plan has already for a pair of pads.
     let had = |plan: &Plan, w: &plan::Want| plan.wants.iter().position(|x| x.net == w.net && !x.stub && ((x.from, x.to) == (w.from, w.to) || (x.from, x.to) == (w.to, w.from)));
     // How many were found the round before: a round that finds no fewer is the last.
@@ -1777,7 +2030,7 @@ fn pour(board: &Board, plan: &mut Plan, mut drawing: Drawing, poured: &[u32], me
         again.dedup();
         if !again.is_empty() {
             plan::lift_out(board, plan, &again);
-            drawing = draw_with(board, plan, None, memo).0;
+            drawing = draw_with(board, plan, None, memo, squeezed).0;
             wants = left_by_pours(board, plan, &drawing, poured).0;
         }
         let (renewed, rest): (Vec<plan::Want>, Vec<plan::Want>) = wants.into_iter().partition(|w| had(plan, w).is_some());
@@ -1811,7 +2064,7 @@ fn pour(board: &Board, plan: &mut Plan, mut drawing: Drawing, poured: &[u32], me
         plan::add(board, plan, rest);
         said("planned", plan, None);
         holed(board, plan, said, stop);
-        drawing = settle(board, plan, memo, said, stop);
+        drawing = settle(board, plan, memo, said, stop, squeezed);
         if stalled {
             break;
         }
@@ -1998,13 +2251,21 @@ mod tests {
     }
 }
 
+/// A race of the first three ways: the squeezed ones have done before it starts.
+#[cfg(test)]
+fn three() -> Race {
+    let race = Race::default();
+    (3..WAYS.len()).for_each(|w| race.told(w, None));
+    race
+}
+
 #[cfg(test)]
 mod race {
     use super::*;
 
     /// The counts of three ways round by round, told in the given order of ways.
     fn told(counts: [&[usize]; 3], order: &[usize]) -> ([bool; 3], [bool; 3]) {
-        let race = Race::default();
+        let race = three();
         let mut next = [0; 3];
         for &w in order {
             match counts[w].get(next[w]) {
@@ -2013,7 +2274,7 @@ mod race {
             }
             next[w] += 1;
         }
-        (race.dropped(), std::array::from_fn(|w| race.stop[w].load(Ordering::Relaxed)))
+        (std::array::from_fn(|w| race.dropped()[w]), std::array::from_fn(|w| race.stop[w].load(Ordering::Relaxed)))
     }
 
     #[test]
@@ -2050,7 +2311,7 @@ mod whole {
     /// and that it is done after its last; a way told to stop tells no more. The first way
     /// comes out whole. Whether it was kept, and which ways were dropped.
     fn ran(counts: [&[usize]; 3], order: &[usize]) -> (bool, [bool; 3]) {
-        let race = Race::default();
+        let race = three();
         let mut next = [0; 3];
         let mut kept = None;
         for &w in order {
@@ -2067,7 +2328,7 @@ mod whole {
                 kept = race.settle(&mut race.state.lock().unwrap());
             }
         }
-        (kept.expect("every way has its turns to the end"), race.dropped())
+        (kept.expect("every way has its turns to the end"), std::array::from_fn(|w| race.dropped()[w]))
     }
 
     /// The first way quickest, turn about, and the first way slowest.
@@ -2093,7 +2354,7 @@ mod whole {
         }
         // It waits for the round it could be dropped at, and for no more: the others have
         // told their second counts and not their third.
-        let race = Race::default();
+        let race = three();
         for open in counts[0] {
             race.told(0, Some(*open));
         }
@@ -2108,14 +2369,14 @@ mod whole {
         // And what they tell after that drops nothing.
         race.told(1, None);
         race.told(2, None);
-        assert_eq!(race.dropped(), [false; 3]);
+        assert_eq!(race.dropped(), [false; WAYS.len()]);
     }
 
     #[test]
     fn the_first_way_whole_with_few_open_from_its_first_rounds_waits_for_nothing() {
         // No pours, so nothing told; and a few open at the first round.
         for counts in [&[][..], &[3, 0], &[40, 2, 0]] {
-            let race = Race::default();
+            let race = three();
             for open in counts {
                 race.told(0, Some(*open));
             }
@@ -2135,7 +2396,7 @@ mod whole {
             }
         }
         // A way that panics is done with, and not waited for.
-        let race = Race::default();
+        let race = three();
         race.told(0, Some(30));
         race.told(0, None);
         race.told(2, None);

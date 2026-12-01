@@ -49,10 +49,10 @@ struct State {
     /// Boards written so far.
     written: usize,
     /// For each way: when its last board was written, and the fewest it has had not done.
-    last: [Option<f64>; 3],
-    fewest: [Option<usize>; 3],
+    last: [Option<f64>; wire::WAYS.len()],
+    fewest: [Option<usize>; wire::WAYS.len()],
     /// For each way: whether its last stage was before its pours ([`wire::Step::pours_to_come`]).
-    before_pours: [bool; 3],
+    before_pours: [bool; wire::WAYS.len()],
     /// Writing has failed and been said to have: no more is tried.
     failed: bool,
 }
@@ -113,7 +113,7 @@ impl<'a> Saver<'a> {
         let number = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             self.line(&mut state, &format!("{way:<6} {}: {laid} strands, {} vias, {} with no way{drawn}", step.what, step.plan.vias.len(), step.plan.left.len()));
-            if step.way < 3 && state.before_pours[step.way] != step.pours_to_come {
+            if step.way < wire::WAYS.len() && state.before_pours[step.way] != step.pours_to_come {
                 // What the pours leave apart is counted from here on: the fewest starts again.
                 state.before_pours[step.way] = step.pours_to_come;
                 state.fewest[step.way] = None;
