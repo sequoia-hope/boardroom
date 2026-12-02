@@ -284,6 +284,8 @@ by `.github/workflows/pages.yml` from snapshots of the projects in `examples.tom
 | [`docs/kicad-extension-spec.md`](docs/kicad-extension-spec.md) | Boardroom for KiCad: a standalone package for KiCad users, selection both ways, routing into the open board (draft) |
 | [`docs/one-system-spec.md`](docs/one-system-spec.md) | **The migration under way:** Boardroom as one program with many crates (Projects, Compose, Route), the router rewritten here, no history import |
 | [`docs/monorepo-spec.md`](docs/monorepo-spec.md) | Superseded by `one-system-spec.md`; kept for its inventory of what existed |
+| [`docs/old-router-study.md`](docs/old-router-study.md) | The old router read again: its stages, why it closes the last connections, what to share |
+| [`docs/router-speed-plan.md`](docs/router-speed-plan.md) | Making the new router faster: where its time goes beside the old one's, local redraws, then negotiated planning |
 
 ## pcbview and the router
 
