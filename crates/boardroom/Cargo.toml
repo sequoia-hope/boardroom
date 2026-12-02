@@ -5,7 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# A sampling profiler in the binary, needing no perf permissions (this machine forbids perf):
+# with BOARDROOM_PROFILE=FILE set, `boardroom route` writes its stacks to FILE in the collapsed
+# (flame graph) format as it ends. The old router's own (`--mode old`) is its `profile` feature.
+profile = ["dep:pprof", "ultraroute/profile"]
+
 [dependencies]
+pprof = { version = "0.15", optional = true }
 project = { path = "../project" }
 server = { path = "../server" }
 route = { path = "../route" }

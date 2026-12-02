@@ -652,6 +652,39 @@ fn route_dir(board: &std::path::Path) -> PathBuf {
     root.join("route").join(stem)
 }
 
+/// The sampling profiler of a `boardroom route` run (`--features profile`): started where
+/// `BOARDROOM_PROFILE` names a file, and its stacks written there, root first, one line per
+/// stack with its frames joined by `;` and then its count, when the run ends.
+#[cfg(feature = "profile")]
+struct Profile(Option<(std::ffi::OsString, pprof::ProfilerGuard<'static>)>);
+
+#[cfg(feature = "profile")]
+impl Profile {
+    fn start() -> Profile {
+        Profile(std::env::var_os("BOARDROOM_PROFILE").map(|path| (path, pprof::ProfilerGuardBuilder::default().frequency(250).blocklist(&["libc", "libgcc", "pthread", "vdso"]).build().expect("start the profiler"))))
+    }
+}
+
+#[cfg(feature = "profile")]
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let Some((path, guard)) = &self.0 else { return };
+        let report = match guard.report().build() {
+            Ok(r) => r,
+            Err(e) => return eprintln!("profile: {e}"),
+        };
+        let mut out = String::new();
+        for (frames, count) in &report.data {
+            let names: Vec<String> = frames.frames.iter().rev().flat_map(|f| f.iter().rev().map(|s| s.name())).collect();
+            out.push_str(&format!("{} {count}\n", names.join(";")));
+        }
+        match std::fs::write(path, out) {
+            Ok(()) => eprintln!("profile: {} stacks written to {}", report.data.len(), path.to_string_lossy()),
+            Err(e) => eprintln!("profile: {}: {e}", path.to_string_lossy()),
+        }
+    }
+}
+
 fn route_cmd(args: &[String]) -> Result<(), String> {
     // The old router, whole and with its own words (`boardroom route --mode old IN.kicad_pcb
     // -o OUT.kicad_pcb ...`, `--help` for them): the same code on the same board model, a
@@ -670,6 +703,8 @@ fn route_cmd(args: &[String]) -> Result<(), String> {
         }
         Some(other) => return Err(format!("--mode is old or new, not {other}")),
     }
+    #[cfg(feature = "profile")]
+    let _profile = Profile::start();
     // The board: the first word that is neither a flag nor the value after `--out`.
     const USAGE: &str = "usage: boardroom route <board.kicad_pcb> [--out DIR] [--packages DIR] [--filled-vias yes|no] [--save-every SECONDS] [--close old|grid [--close-seconds S]]";
     let board = args.iter().enumerate().find(|(i, a)| !a.starts_with("--") && (*i == 0 || !["--out", "--packages", "--filled-vias", "--save-every", "--close", "--close-seconds"].contains(&args[i - 1].as_str()))).map(|(_, a)| a).ok_or(USAGE)?;

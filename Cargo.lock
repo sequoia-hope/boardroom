@@ -224,6 +224,7 @@ dependencies = [
  "http-body-util",
  "hyper-util",
  "packages",
+ "pprof",
  "project",
  "route",
  "serde_json",

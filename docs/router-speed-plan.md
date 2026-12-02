@@ -48,17 +48,34 @@ board 34 times, about 55 s each (median gap between drawings 55 s, longest 336 s
 handful of connections; each round of the pours is a whole plan and drawing of about 1,200
 wires, around 900 s. The old router mends locally.
 
+**Measured since (2026-12-02): most of it is planning again, not drawing.** With the
+sampling profiler (`--features profile`, `BOARDROOM_PROFILE=FILE`): one whole drawing of p2
+takes about 7 s (its first plan 77 s). Split by the trace of p2 in order 0, time from a
+drawing to the next laying again (the planner reworking the plan: `plan::again`) against time
+from laying again to the drawing after it:
+
+| attempt | planning again | drawing (and holes in pads) |
+|---|---|---|
+| tips, squeezed | 1,052 s over 32 rounds | 430 s over 26 |
+| spread | 962 s over 30 | 442 s over 26 |
+| plain first | 3,700 s over 68 | 517 s over 44 |
+
+On easy2350, whole run: planning (`plan::place`) 42% of the time, laying again 30%,
+drawing 25%. So local redraws alone would save a quarter to a third of p2's time; the larger
+part is to make **planning again local too** (step 1 below now covers both, planning first).
+
 **Order.** The new router's result on p2 swings from 0 to 10 open by the order of planning
 alone. Negotiation exists to take order out: all nets are routed together and contested room
 goes to whoever needs it most, not to whoever came first.
 
 ## 3. The plan, smallest step first
 
-### Step 1: local redraws
+### Step 1: local mending, planning first, then drawing
 
-After a round of laying again, draw again only the wires that changed or that lie near what
-changed, and keep the rest as they were drawn. The old router's habit of mending locally,
-with our drawing kept.
+After a round, plan again only round what is stuck, and draw again only the wires that
+changed or lie near what changed, keeping the rest as they were. The old router's habit of
+mending locally, with our drawing kept. The measurement above puts planning first: a full
+p2 run is being profiled to see what in laying again costs (2026-12-02).
 
 1. **Measure a drawing first.** Where its ~55 s go: the chain search (cached per course in
    `chain::Memo`, keyed on the course's full text), the course built for each strand (it looks
