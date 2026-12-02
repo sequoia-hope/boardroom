@@ -9,15 +9,26 @@ how it draws, and the old router's how it orders and repairs its work; take each
 p2-132-usb6, four layers, `--filled-vias yes`, KiCad judging (lab
 `patches/p2-closure-2026-11-30`):
 
-| | old router (re-run 2026-11-24) | new router (main 2b6b56c) |
+| | old router (re-run 2026-11-24) | new router |
 |---|---|---|
-| wall time | 20 min | 55 to 75 min (up to 2.7 h with no attempt stopped early) |
-| cores | 6 | about 20 (five attempts side by side) |
-| result | 0 unconnected, 2 track-width errors | whole in 1 or 2 orders of 5; else 2 to 10 open |
+| one run, wall time | 20 min (three stages, each time-limited) | 27 min (2b6b56c); 22 min with each net's class found once (65683d3) |
+| cores | 6 threads | 20 booked, 3.4 busy on average (4,490 CPU-seconds, the profiler's count) |
+| result | 0 unconnected, 2 track-width errors | that run whole; over five orders whole in 1 or 2, else 2 to 10 open |
 | look | any angle (the owner's objection) | 0/45/90, drawn as a designer would |
 
-In compute the new router spends roughly 10 to 15 times what the old one does, and finishes
-less often.
+**Corrected 2026-12-02.** This page first said the new router took 55 to 75 min on p2 and
+spent 10 to 15 times the old one's compute. That was wrong: those times are of five orders
+routed at once on the same 20 cores (`p2.sh`), each run slowed by the others. One run with
+the machine to itself is 22 to 27 min, about the old router's time, on less compute.
+
+**Where one run's wall time goes** (p2, order 0, 65683d3, the machine to itself): the tips
+attempt, squeezed, came out whole at 779 s; every attempt that sets fine-pitch vias first
+was done by 995 s; the run then waited for the plain first attempt to come to its first
+round of the pours (1,273 s), where it was dropped, as on p2 it always is, and ended at
+1,336 s. A third of the time is the plain attempt, which never wins on p2. The race ends
+the others early only when that plain attempt is the one that comes out whole (a tie goes
+to the earlier attempt, so a later one whole cannot end the earlier ones and stay
+repeatable). This belongs with the race rule in section 4.
 
 ## 2. The two pipelines
 
