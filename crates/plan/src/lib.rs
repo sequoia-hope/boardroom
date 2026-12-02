@@ -564,6 +564,77 @@ fn ends(sheets: &[Sheet], wants: &[Want], joined: &Joined, connection: usize) ->
     (cluster(from), cluster(to))
 }
 
+/// The nets the plan's strands leave in pieces though it says of none of their connections
+/// that it has no way: each with its pieces, as the pads in them. A net's connections are laid
+/// between whatever its pads are joined to by then ([`ends`]), so that what they join in the
+/// end is read from the strands as they lie and not from what was asked. For looking into a
+/// run (`WIRE_LEFT`).
+pub fn apart(plan: &Plan) -> Vec<(u32, Vec<Vec<ItemId>>)> {
+    apart_of(&plan.sheets, &plan.wants, &plan.left, &plan.joined)
+}
+
+fn apart_of(sheets: &[Sheet], wants: &[Want], left: &[Left], joined: &Joined) -> Vec<(u32, Vec<Vec<ItemId>>)> {
+    struct P<'a> {
+        sheets: &'a [Sheet],
+        wants: &'a [Want],
+        left: &'a [Left],
+        joined: &'a Joined,
+    }
+    let plan = P { sheets, wants, left, joined };
+    let holes = plan.sheets.first().map_or(&[][..], |s| s.space.spots.holes.as_slice());
+    let mut nets: Vec<u32> = plan.wants.iter().filter(|w| !w.stub).map(|w| w.net).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let mut out = Vec::new();
+    for net in nets {
+        if plan.left.iter().any(|l| l.net == net) {
+            continue;
+        }
+        let mut links: std::collections::HashMap<End, Vec<End>> = std::collections::HashMap::new();
+        for strand in plan.sheets.iter().flat_map(|s| s.laid().map(move |k| &s.strands[k])).filter(|s| s.net == net) {
+            links.entry(strand.from).or_default().push(strand.to);
+            links.entry(strand.to).or_default().push(strand.from);
+        }
+        let mut pads: Vec<ItemId> = plan.wants.iter().filter(|w| w.net == net && !w.stub).flat_map(|w| [w.from, w.to]).collect();
+        pads.sort();
+        pads.dedup();
+        let mut seen: std::collections::HashSet<End> = std::collections::HashSet::new();
+        let mut pieces: Vec<Vec<ItemId>> = Vec::new();
+        for &pad in &pads {
+            if !seen.insert(End::Item(pad)) {
+                continue;
+            }
+            let mut piece = vec![pad];
+            let mut todo = vec![End::Item(pad)];
+            while let Some(end) = todo.pop() {
+                let mut next: Vec<End> = links.get(&end).cloned().unwrap_or_default();
+                match end {
+                    End::Item(p) => {
+                        next.extend(plan.joined.get(&p).into_iter().flatten().map(|&q| End::Item(q)));
+                        next.extend(holes.iter().enumerate().filter(|(_, h)| h.0 == p).map(|(site, _)| End::Site(site)));
+                    }
+                    End::Site(site) => next.extend(holes.get(site).map(|h| End::Item(h.0))),
+                }
+                for n in next {
+                    if seen.insert(n) {
+                        if let End::Item(p) = n {
+                            piece.push(p);
+                        }
+                        todo.push(n);
+                    }
+                }
+            }
+            piece.retain(|p| pads.contains(p));
+            piece.sort();
+            pieces.push(piece);
+        }
+        if pieces.len() > 1 {
+            out.push((net, pieces));
+        }
+    }
+    out
+}
+
 /// How many times a way whose vias the sheets do not hold is looked for again without them.
 const AGAIN: usize = 6;
 
@@ -832,9 +903,23 @@ impl Job<'_> {
                 let Some(site) = first.space.vias().iter().position(|v| v.0 == at) else { continue };
                 // All that ends in it, the ways out of pins last: a via stays while a strand
                 // still ends in it.
-                let mut its: Vec<usize> = tried.iter().flat_map(|s| s.laid().map(move |k| &s.strands[k])).filter(|st| st.connection != c && [st.from, st.to].contains(&End::Site(site))).map(|st| st.connection).collect();
+                let ending_in = |sites: &[usize]| -> Vec<usize> { tried.iter().flat_map(|s| s.laid().map(move |k| &s.strands[k])).filter(|st| st.connection != c && [st.from, st.to].iter().any(|e| matches!(e, End::Site(x) if sites.contains(x)))).map(|st| st.connection).collect() };
+                let mut its: Vec<usize> = ending_in(&[site]);
+                // A stub goes with all its vias, and what ends in any of them goes with it: a
+                // connection may end in the far via of a stub that steps down a layer or two,
+                // and left there it ends on a via that joins nothing (easy2350's /GPIO26,
+                // 2026-12-01: its pins apart and the plan none the wiser).
+                loop {
+                    let stubs: Vec<usize> = its.iter().copied().filter(|&o| self.wants[o].stub).flat_map(|o| sites_of(&tried, o)).collect();
+                    let before = its.len();
+                    its.extend(ending_in(&stubs));
+                    its.sort_unstable();
+                    its.dedup();
+                    if its.len() == before {
+                        break;
+                    }
+                }
                 its.sort_by_key(|&o| (self.wants[o].stub, o));
-                its.dedup();
                 if its.is_empty() || its.len() > NUDGED_WITH {
                     continue;
                 }

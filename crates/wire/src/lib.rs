@@ -1928,6 +1928,11 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, squeezed: bool, stop: &Atom
                 let left: Vec<String> = plan.left.iter().map(|l| format!("{} {} to {} (barred from {} gaps{})", board.net_name(l.net), pad(l.from), pad(l.to), plan.wants[l.connection].avoid.len(), plan.wants[l.connection].narrow.map_or(String::new(), |n| format!(", {n:.3} mm wide")))).collect();
                 let not: Vec<String> = drawing.map_or(Vec::new(), |d| d.undrawn.iter().map(|u| format!("{} [{}]", board.net_name(u.net), u.why)).collect());
                 eprintln!("           no way: {}; not drawn: {}", if left.is_empty() { "none".to_string() } else { left.join(", ") }, if not.is_empty() { "none".to_string() } else { not.join(", ") });
+                // A net in pieces that the plan does not know of: none of its connections is
+                // said to have no way.
+                for (net, pieces) in plan::apart(plan).into_iter().filter(|(net, _)| !poured.contains(net)) {
+                    eprintln!("           in pieces unknown to the plan: {} {}", board.net_name(net), pieces.iter().map(|p| format!("[{}]", p.iter().map(|&id| pad(id)).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(" "));
+                }
             }
         }
     };
@@ -2417,6 +2422,38 @@ mod whole {
         // With no way left there is no board, and the panic is the run's.
         let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outlived(vec![fault(), fault(), fault()], &crashed)));
         assert!(all.is_err());
+    }
+}
+
+#[cfg(test)]
+mod pieces {
+    use super::*;
+
+    /// easy2350's way with each fine-pitch pin's via at its tip, to its end: at no stage does
+    /// a net lie in pieces that the plan does not know of. Its /GPIO26 used to, after the
+    /// pours' first round: its connection ended in the far via of a stub
+    /// that stepped down a layer, and moving the stub's near via for another net's sake took
+    /// the stub up with nothing else; the connection was left ending on a via that joined
+    /// nothing, and the plan, which said of none of the net's connections that it had no way,
+    /// never laid it again. Slow (a minute or more): `cargo test --release -p wire -- --ignored`.
+    #[test]
+    #[ignore]
+    fn no_net_is_left_in_pieces_the_plan_does_not_know_of() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/easy2350/hw/easy2350/a/easy2350.kicad_pcb");
+        let (mut board, _) = Board::load(&path).unwrap();
+        plan::strip(&mut board);
+        let poured: Vec<u32> = board.zone_areas.iter().filter(|z| !z.kept && z.net != 0).map(|z| z.net).collect();
+        let stop = AtomicBool::new(false);
+        let found: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let watch = |step: &Step| {
+            for (net, pieces) in plan::apart(step.plan).into_iter().filter(|(net, _)| !poured.contains(net)) {
+                found.lock().unwrap().push(format!("{} in {} pieces after {} at {:.0} s", board.net_name(net), pieces.len(), step.what, step.seconds));
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
+        route_with(&board, Some(plan::Fan::Tight), false, &stop, &|_| (), &watch);
+        let found = found.into_inner().unwrap();
+        assert!(found.is_empty(), "{found:?}");
     }
 }
 
