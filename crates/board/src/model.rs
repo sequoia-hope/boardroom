@@ -440,6 +440,10 @@ pub struct Board {
     net_clearances: Vec<Nm>,
     /// Each net's class as KiCad names it (`A,B,Default`), for the custom rules.
     pub(crate) class_names: Vec<String>,
+    /// Each net's class as it routes by (`kicad::Rules::class_of`), found once: finding it
+    /// matches every class's pattern against the net's name, and the router asks it of every
+    /// via and every track it lays (a tenth of a p2-132-usb6 run, 2026-12-02).
+    net_classes: Vec<Option<kicad::NetClass>>,
     /// Whether a custom rule tells nets apart by name (see [`Board::rules_name_nets`]).
     pub(crate) names_nets: bool,
     /// Per net number, whether a custom rule allows it no vias (see [`Board::no_vias`]).
@@ -556,7 +560,8 @@ impl Board {
             .iter()
             .map(|name| nm(rules.class_of(name).map_or(0.0, |c| c.clearance)).max(min_clearance_nm))
             .collect();
-        let class_names: Vec<String> = nets.iter().map(|name| rules.class_of(name).map(|c| c.name).unwrap_or_default()).collect();
+        let net_classes: Vec<Option<kicad::NetClass>> = nets.iter().map(|name| rules.class_of(name)).collect();
+        let class_names: Vec<String> = net_classes.iter().map(|c| c.as_ref().map(|c| c.name.clone()).unwrap_or_default()).collect();
         let blocks = Block::of(pcb, copper);
         let held: std::collections::HashSet<&str> = blocks.iter().flat_map(|b| &b.copper).map(String::as_str).collect();
         let mut board = Board {
@@ -626,6 +631,7 @@ impl Board {
             via_height: nm((pcb.thickness_m - OUTER_COPPER_M).max(0.0)),
             net_clearances,
             class_names,
+            net_classes,
             names_nets: false,
             via_free: Vec::new(),
             min_clearance_nm,
@@ -1467,6 +1473,15 @@ impl Board {
 
     pub fn net_name(&self, net: u32) -> &str {
         self.nets.get(net as usize).map_or("", String::as_str)
+    }
+
+    /// The class `net` routes by, as [`kicad::Rules::class_of`] gives it for the net's name:
+    /// found when the board was read, and found again only for a net added since.
+    pub fn class_of_net(&self, net: u32) -> Option<std::borrow::Cow<'_, kicad::NetClass>> {
+        match self.net_classes.get(net as usize) {
+            Some(class) => class.as_ref().map(std::borrow::Cow::Borrowed),
+            None => self.rules.class_of(self.net_name(net)).map(std::borrow::Cow::Owned),
+        }
     }
 
     /// Makes the layers in `mask` planes: a rule area over the whole board keeps every track off

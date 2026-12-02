@@ -130,7 +130,7 @@ pub fn poured(board: &Board) -> Vec<f64> {
 
 /// A net's track width, mm: its class's, and no less than the rules let a track of it be.
 pub fn width(board: &Board, net: u32) -> f64 {
-    let class = board.rules.class_of(board.net_name(net));
+    let class = board.class_of_net(net);
     (class.map_or(board.rules.min_track_width, |c| c.track_width.max(board.rules.min_track_width)) * 1e3).max(least_width(board, net))
 }
 
@@ -211,7 +211,7 @@ impl Want {
 /// least ring (a class's 0.45 mm via drilled 0.3 mm, on a board whose least ring is 0.1 mm,
 /// is 0.5 mm across). A power class's via is bigger than a signal's.
 pub fn via_size(board: &Board, net: u32) -> (i64, i64) {
-    let class = board.rules.class_of(board.net_name(net)).or_else(|| board.rules.class_of(""));
+    let class = board.class_of_net(net).or_else(|| board.class_of_net(0));
     let drill = class.as_ref().map_or(0.0, |c| c.via_drill).max(board.rules.min_via_drill);
     let d = class.as_ref().map_or(0.0, |c| c.via_diameter).max(board.rules.min_via_diameter).max(drill + 2.0 * board.rules.min_via_annular_width);
     (board::nm(d) / 2, board::nm(drill) / 2)
