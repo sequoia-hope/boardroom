@@ -668,18 +668,11 @@ const SLACK: f64 = 4.0;
 /// The sheets with every strand of a connection lifted and the vias it used taken out: none if
 /// the strands that stay cannot be read off against the triangles without those vias.
 fn lift(board: &Board, sheets: &[Sheet], connection: usize) -> Option<Vec<Sheet>> {
-    lift_all(board, sheets, &[connection])
-}
-
-/// [`lift`] of each of `connections`, the layers triangulated again once for them all and not
-/// once for each (a via a strand of one ends in that a strand of another ends in too goes
-/// when both are lifted, as when they are lifted one after the other).
-fn lift_all(board: &Board, sheets: &[Sheet], connections: &[usize]) -> Option<Vec<Sheet>> {
     let mut out = sheets.to_vec();
     let mut gone = Vec::new();
     for sheet in out.iter_mut() {
         for k in sheet.laid().collect::<Vec<_>>() {
-            if connections.contains(&sheet.strands[k].connection) {
+            if sheet.strands[k].connection == connection {
                 for end in [sheet.strands[k].from, sheet.strands[k].to] {
                     if let End::Site(site) = end
                         && !gone.contains(&site)
@@ -932,7 +925,7 @@ impl Job<'_> {
                 }
                 // No via of theirs as near the end as this one stood.
                 let off: Vec<usize> = first.space.spots.at.iter().enumerate().filter(|&(_, &p)| from_end(p) < away + NUDGE_OUT).map(|(spot, _)| spot).collect();
-                let Some(mut next) = lift_all(self.board, &tried, &its) else { continue };
+                let Some(mut next) = its.iter().try_fold(tried.clone(), |sheets, &o| lift(self.board, &sheets, o)) else { continue };
                 its.sort_by(|&a, &b| (!self.wants[a].stub).cmp(&!self.wants[b].stub).then(self.wants[a].apart.total_cmp(&self.wants[b].apart)).then(a.cmp(&b)));
                 let mut all = true;
                 for &o in &its {
@@ -966,7 +959,10 @@ impl Job<'_> {
 
     /// The sheets with `over` lifted, `c` laid, and each of `over` laid again.
     fn lifting(&self, sheets: &[Sheet], c: usize, over: &[usize], deep: usize) -> Option<Vec<Sheet>> {
-        let mut tried = lift_all(self.board, sheets, over)?;
+        let mut tried = sheets.to_vec();
+        for &o in over {
+            tried = lift(self.board, &tried, o)?;
+        }
         tried = self.best(&tried, c)?.1;
         for &o in over {
             tried = match self.best(&tried, o) {
@@ -1330,7 +1326,11 @@ fn holed(board: &Board, plan: &mut Plan, pads: &[ItemId], found: &[(ItemId, spac
         from_stubs(&mut which);
         which.sort_unstable();
         which.dedup();
-        let Some(sheets) = lift_all(board, &plan.sheets, &which) else { return false };
+        let mut sheets = plan.sheets.clone();
+        for &c in &which {
+            let Some(lifted) = lift(board, &sheets, c) else { return false };
+            sheets = lifted;
+        }
         // The holes are the first of the vias: those there already, the new ones, then the rest.
         let Some(first) = sheets.first() else { return false };
         let mut vias = first.space.vias();
