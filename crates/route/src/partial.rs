@@ -118,7 +118,7 @@ impl<'a> Saver<'a> {
                 state.before_pours[step.way] = step.pours_to_come;
                 state.fewest[step.way] = None;
             }
-            let Some(drawing) = step.drawing.filter(|_| self.every > 0.0 && !state.failed && step.way < 3) else { return };
+            let Some(drawing) = step.drawing.filter(|_| self.every > 0.0 && !state.failed && step.way < wire::WAYS.len()) else { return };
             let not_done = step.plan.left.len() + drawing.undrawn.len();
             let since = state.last[step.way].map(|last| at - last);
             let fewer = state.fewest[step.way].is_none_or(|f| not_done < f);
@@ -254,6 +254,28 @@ mod tests {
         let trace = std::fs::read_to_string(d.join("out/partial/trace.log")).unwrap();
         assert!(trace.contains("written as partial/0001-first.kicad_pcb: 0 not done (no way, or not drawn); before the pours"), "{trace}");
         assert!(trace.contains("first  poured"), "{trace}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// Every way's board is written, the squeezed ways' too: on p2 they are the ways most often
+    /// kept, and a run stopped early had left nothing of them (2026-12-02).
+    #[test]
+    fn every_way_has_its_board_written() {
+        let d = std::env::temp_dir().join(format!("route-partial-ways-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let pcb = d.join("t.kicad_pcb");
+        std::fs::write(&pcb, BOARD).unwrap();
+        let (original, text) = board::Board::load(&pcb).unwrap();
+        let saver = super::Saver::new(&d.join("out"), &pcb, &text, &original, 600).unwrap();
+        let (plan, drawing) = (plan::start(&original), wire::Drawing::default());
+        for way in 0..wire::WAYS.len() {
+            saver.step(&wire::Step { way, seconds: 0.0, what: "drawn", plan: &plan, drawing: Some(&drawing), pours_to_come: false });
+        }
+        let mut written: Vec<_> = std::fs::read_dir(d.join("out/partial")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".kicad_pcb")).collect();
+        written.sort();
+        let wanted: Vec<_> = wire::WAYS.iter().enumerate().map(|(i, w)| format!("{:04}-{w}.kicad_pcb", i + 1)).collect();
+        assert_eq!(written, wanted);
         std::fs::remove_dir_all(&d).ok();
     }
 
