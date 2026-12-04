@@ -194,8 +194,10 @@ nearly half the boards. Judged 2026-12-04:
 | easy2350, open in orders 0 to 4 | 2, 3, 3, 3, 2 | the same |
 | earring | 0, 0, 1, 0, 0 | the same |
 | pendant p1-66 | 0, 2, 1, 1, 3 | 0, 2, 2, 1, 3 |
-| p2-132-usb6, vias filled | 0, 6, 4, 10, 2 | 1, 10, 12, 5, 7 |
-| p2-132-usb6, CPU-seconds over the five | 41,872 | 40,594 |
+| p2-132-usb6, vias filled, orders 0 to 4 | 0, 6, 4, 10, 2 | 1, 10, 12, 5, 7 |
+| p2-132-usb6, orders 5 to 9 (run after the judgement) | 10, 8, 7, 7, 3 | 9, 5, 6, 1, 12 |
+| p2-132-usb6, open over the ten orders | 57 | 68 |
+| p2-132-usb6, CPU-seconds over the ten | 86,823 | 81,670 |
 
 Half the search's work saved is 3% of a whole p2 route, between nothing and 14% on easy2350
 and the earring and either way on the pendant; the wide set is level, and p2 has more open in four orders of five (which its swing from the
@@ -203,6 +205,13 @@ order alone could give, so this does not show the trial is worse; it does not sh
 safe either). Not landed. What it leaves known: the time after a chain is found is not where
 a whole route's time goes, and a cheaper chain where the limit had cut the search short does
 not make a board more whole.
+
+Five more orders of p2 settled the doubt the first five left. Over the ten the trial leaves
+fewer open in five orders and more in five; order by order it is 1.1 more on average, with a
+standard error of 1.7, so p2 is level too: no harm shown, no gain. Its time over the ten is
+6% less. It stays held back: 6% of a p2 route is not worth a new copper on half the boards
+by itself. The diff is kept to go in with the next change that alters every board anyway,
+judged with it.
 
 **Step 1.2 counted before building it (2026-12-04).** Would keeping a wire whose strand is
 as it was the round before give "most of p2's time back", as section 3 expected? No. Every
