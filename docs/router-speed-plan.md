@@ -156,7 +156,7 @@ by a grid; the drawing's search asks only the lines a piece can meet.
 | easy2350, whole route, the two at the same moment on one machine | 569 CPU-seconds | 305 |
 | p2-132-usb6, whole route, order 0, vias filled, the two side by side on sequoia-server | 10,314 CPU-seconds, 2,152 s, 3.3 GB | 7,379 CPU-seconds, 1,727 s, 3.4 GB |
 | p2-132-usb6, first plan and drawing alone on a quiet machine | 137 CPU-seconds | 91 |
-| the wide set as far as run when this was written (226 boards both finished) | 3,691 s | 2,541 s; 226 of 226 the same bytes |
+| the wide set, 120 s a board, the 1,127 boards both finish | 18,053 s | 15,073 s; 1,127 of 1,127 the same bytes; 15 more boards finished inside 120 s |
 
 The old mode gives the same boards as before on its twelve check boards.
 
@@ -175,14 +175,34 @@ for, 5,377 made (the rest known by their course), 79.8 million pieces tried. Of 
 it has the chain it gives back**, to find that none is cheaper, and 28% in the 622 searches
 that find none. 862 searches run into the limit of 60,000 pieces.
 
-**Under trial, not on main** (`chain-bound.diff` in the lab): once a chain is found, the
-search goes by a better figure for the least that is still to pay: by way of each gap still
-to be crossed, and a bend more unless the line runs through the far end. Pieces tried:
+**Tried and held back** (`chain-bound.diff` in the lab, with its runs): once a chain is found,
+the search goes by a better figure for the least that is still to pay: by way of each gap
+still to be crossed, and a bend more unless the line runs through the far end. Pieces tried:
 easy2350 79.8 to 38.4 million, p2's first drawing 7.7 to 3.7 million; searches at the limit
-862 to 346. For one course it gives the same chain wherever the old search ran to its end and
-a cheaper or equal one where it ran into the limit, so boards differ and it is judged like
-any change: the wide set, the build before beside the build after, and our boards in five
-orders.
+862 to 346. Checked search by search on easy2350 (both run on every course): wherever both
+end inside the limit they give the same chain to the bit (4,196 of 5,377), and where the old
+one ran into the limit the new one gives the same chain (298), a cheaper one (261) or both
+none (303). So a board changes only through searches the limit cut short, and those are on
+nearly half the boards. Judged 2026-12-04:
+
+| | 57f01cd | with the trial |
+|---|---|---|
+| wide set, the 1,130 boards both finish: KiCad unconnected | 1,479 | 1,474 (fewer on 14 boards, more on 12) |
+| wide set: new KiCad errors | 951 | 952 |
+| wide set: finished by one build alone | 12 | 6 |
+| wide set: the same board byte for byte | | 622 of 1,130 |
+| easy2350, open in orders 0 to 4 | 2, 3, 3, 3, 2 | the same |
+| earring | 0, 0, 1, 0, 0 | the same |
+| pendant p1-66 | 0, 2, 1, 1, 3 | 0, 2, 2, 1, 3 |
+| p2-132-usb6, vias filled | 0, 6, 4, 10, 2 | 1, 10, 12, 5, 7 |
+| p2-132-usb6, CPU-seconds over the five | 41,872 | 40,594 |
+
+Half the search's work saved is 3% of a whole p2 route, between nothing and 14% on easy2350
+and the earring and either way on the pendant; the wide set is level, and p2 has more open in four orders of five (which its swing from the
+order alone could give, so this does not show the trial is worse; it does not show it is
+safe either). Not landed. What it leaves known: the time after a chain is found is not where
+a whole route's time goes, and a cheaper chain where the limit had cut the search short does
+not make a board more whole.
 
 **Not done, and what they would take:**
 
