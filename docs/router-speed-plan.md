@@ -219,12 +219,32 @@ the search's pieces summed (lab `keep-count.diff`, the same boards as main):
 
 Keeping wires can save at most the third and fourth rows: a quarter of the search, a seventh
 of a p2 route, and less than that where the wire would have come out the same from the memo.
-A p2 route draws the whole board 176 times, 35 for each of its five attempts, and in each
-drawing some 160 of 1,050 strands lie on a line the attempt has not drawn before. Those and
+A p2 route draws the whole board 142 times, 20 to 34 for each of its five attempts (I first
+wrote 176: that count took in other lines of the log), and in each drawing some 200 of 1,050
+to 1,270 strands lie on a line the attempt has not drawn before. Those and
 the give-ways are the cost: 20,000 to 30,000 pieces a search against 6,500 in a first
 drawing, and on easy2350 two thirds of all pieces are tried in the 862 searches that run into
 the limit of 60,000. Whatever makes those searches shorter changes what they answer, and so
 the board. Step 1.2 is not built.
+
+**What the rounds fight over** (p2, order 0, `WIRE_TIMES=1 WIRE_LEFT=1`, lab `rounds-p2.err`).
+After the pours the attempt that is kept leaves 35, 16, 16, 10, 16, 13, 6, 10, 9, 8, 11, 18,
+23, 19, 11, 17, 11, 13, 13, 7, 7, 4, 5, 6, 2, 1, 0 wires undrawn over 27 drawings; the four
+others wander the same way and end at 2 to 31. In each attempt 67 to 82 nets are ever
+undrawn, 27 to 41 of them in five rounds or more, and they are the same nets in every
+attempt; of a round's undrawn nets 41 to 47% were undrawn the round before. The places do
+not repeat: 2,413 undrawn wires stick in 1,808 different gaps, 14 of them in five rounds or
+more, half of them spread over 235 different square millimetres, 54% on the inner signal
+layer. 2,390 of them are "no path in 0/45/90, and as planned it breaks a rule": against a via
+1,475, another wire 590, a pad 308. So the plan has a way for every connection and the
+drawing cannot draw some 1 to 3% of them, and laying those again moves the trouble to a
+neighbour. On easy2350, of the searches that find no chain, half end having tried everything;
+of the half that run into the limit, 81% end so given up to a hundred times the limit, and
+14% find a chain (lab `chain-more.diff`). Looked at in one place (the inner layer's right
+column, one round beside the finished board): the wires stick between the fan-out vias that
+stand in the column, where the finished board has those vias elsewhere and six wires side by
+side. A price kept on each gap, as section 3's step 2 has it, would see few of these again
+under the same name.
 
 **The trial's time measured properly.** Each request searched with the old figure and with
 the trial's inside one easy2350 route (the old answer used): 55.6 s against 32.8 s, 41% off
