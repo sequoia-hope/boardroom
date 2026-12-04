@@ -135,11 +135,12 @@ for two builds). Lab: `patches/speed-2026-12-03/` (profiles, tools, the runs' co
 
 - 26% in one question asked of the checker over and over: is this via inside a rule area?
   Each of the board's ten area rules measured each via against the area's whole outline.
-- 34% making each layer's map again, 25,052 times in the run: every via put in or taken out
+- 24% making each layer's map again, 25,052 times in the run: every via put in or taken out
   has every layer triangulated from nothing and every strand read into the new triangles.
 - 11% in the kernel, handing out and taking back memory: a copy of a plan copied every
   layer's map, and a plan is copied for every way tried.
-- 36% in the drawing's search (`wire::chain::chain`), 20% in the plan's (`plan::ways::find`).
+- 27% in the drawing's search (`wire::chain::chain`); 35% in the plan's (`plan::ways::find`),
+  most of that the question above. (The parts overlap: each is all that went on under it.)
 
 **What was done** (3d4595b, fe4e1dd, 57f01cd; each described in its commit): boxes compared
 before outlines; copies of a sheet share the map; a map starts from a kept copy of the
