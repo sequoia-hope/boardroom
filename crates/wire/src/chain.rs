@@ -12,7 +12,7 @@
 //! nested, and no wire takes the room of one not drawn yet.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
 use crate::convex::{add, cross, dot, left, len, scale, sub, P};
 
@@ -364,7 +364,9 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
     // (every stage, for a line through an end or held by what the wire was told of since),
     // and whether it lies right beside a wire already drawn.
     let mut lines: Vec<(usize, f64, usize, usize, bool)> = Vec::new();
-    let mut known: HashMap<(usize, i64), usize> = HashMap::new();
+    // (Both maps here are only ever looked things up in, a few numbers at a time and millions
+    // of times a board: the quick hash, as in the plan's searches.)
+    let mut known: plan::space::Map<(usize, i64), usize> = Default::default();
     let mut put = |d: usize, o: f64, stage: Option<usize>, beside: bool, lines: &mut Vec<(usize, f64, usize, usize, bool)>| {
         let (lo, hi) = stage.map_or((0, usize::MAX), |s| (s, s));
         match known.get(&(d, (o * 1e7).round() as i64)) {
@@ -409,10 +411,17 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
         }
     }
     let through = |k: usize, p: P| (dot(left(dirs[lines[k].0]), p) - lines[k].1).abs() < 1e-7;
-    let mut by_dir: Vec<Vec<usize>> = vec![Vec::new(); TURNS];
+    // The lines of each direction, in the order of their offsets: a piece meets the lines of
+    // another direction one after another along itself, so those it meets within its reach
+    // are a run of these, found without asking each line of the wire.
+    let mut by_dir: Vec<Vec<(f64, usize)>> = vec![Vec::new(); TURNS];
     for (k, l) in lines.iter().enumerate() {
-        by_dir[l.0].push(k);
+        by_dir[l.0].push((l.1, k));
     }
+    for of in by_dir.iter_mut() {
+        of.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
+    let mut met: Vec<usize> = Vec::new();
     // Where the count along the tilt starts: before anything the wire may reach.
     let from = course.stages.iter().flat_map(|s| &s.corners).map(|c| c.at).chain(course.within.iter().flatten().copied()).chain([course.a, course.b]).map(|p| dot(TILT, p)).fold(f64::MAX, f64::min);
     // How far the wire still has to go from a place where it has crossed so many gaps: to
@@ -425,7 +434,7 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
     let to_go = |at: P, stage: usize| course.gaps.get(stage).map_or(least(at, course.b), |g| least(at, g.mid) + tail[stage]);
     let mut states: Vec<State> = Vec::new();
     let mut heap = BinaryHeap::new();
-    let mut best: HashMap<(usize, i64, usize), f64> = HashMap::new();
+    let mut best: plan::space::Map<(usize, i64, usize), f64> = Default::default();
     for (k, l) in lines.iter().enumerate() {
         if through(k, course.a) && (course.out.is_empty() || course.out.contains(&l.0)) {
             heap.push(Open { order: to_go(course.a, 0), state: states.len() });
@@ -481,7 +490,23 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
             let d2 = (d + turn) % TURNS;
             let (dir2, n2) = (dirs[d2], left(dirs[d2]));
             let across = dot(n2, dir);
-            for &k2 in &by_dir[d2] {
+            // How far along this piece it meets a line of offset `o`: farther for a greater
+            // offset, or for a lesser, as the two directions lie, and never the other way
+            // about; so the lines met no nearer than the piece may first turn and no farther
+            // than it reaches lie together among the offsets in their order. They are taken
+            // in the order the lines were made in, as when every line was asked.
+            let off = dot(n2, at);
+            let along = |o: f64| (o - off) / across;
+            let of = &by_dir[d2];
+            let (first, last) = if across > 0.0 {
+                (of.partition_point(|l| along(l.0) < short), of.partition_point(|l| along(l.0) <= far + 1e-9))
+            } else {
+                (of.partition_point(|l| along(l.0) > far + 1e-9), of.partition_point(|l| along(l.0) >= short))
+            };
+            met.clear();
+            met.extend(of.get(first..last).unwrap_or(&[]).iter().map(|l| l.1));
+            met.sort_unstable();
+            for &k2 in &met {
                 // Not a line held only by what the wire has long passed.
                 if lines[k2].3.saturating_add(NEAR) < stage {
                     continue;
