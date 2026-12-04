@@ -1926,7 +1926,7 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, squeezed: bool, stop: &Atom
                     _ => "?".to_string(),
                 };
                 let left: Vec<String> = plan.left.iter().map(|l| format!("{} {} to {} (barred from {} gaps{})", board.net_name(l.net), pad(l.from), pad(l.to), plan.wants[l.connection].avoid.len(), plan.wants[l.connection].narrow.map_or(String::new(), |n| format!(", {n:.3} mm wide")))).collect();
-                let not: Vec<String> = drawing.map_or(Vec::new(), |d| d.undrawn.iter().map(|u| format!("{} [{}]", board.net_name(u.net), u.why)).collect());
+                let not: Vec<String> = drawing.map_or(Vec::new(), |d| d.undrawn.iter().map(|u| format!("{} [{}]{}", board.net_name(u.net), u.why, u.gap.map_or(String::new(), |g| format!(" at the gap ({:.3}, {:.3}) ({:.3}, {:.3}) of {}", g[0][0], g[0][1], g[1][0], g[1][1], board.layers[u.layer])))).collect());
                 eprintln!("           no way: {}; not drawn: {}", if left.is_empty() { "none".to_string() } else { left.join(", ") }, if not.is_empty() { "none".to_string() } else { not.join(", ") });
                 // A net in pieces that the plan does not know of: none of its connections is
                 // said to have no way.
