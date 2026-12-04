@@ -204,6 +204,34 @@ safe either). Not landed. What it leaves known: the time after a chain is found 
 a whole route's time goes, and a cheaper chain where the limit had cut the search short does
 not make a board more whole.
 
+**Step 1.2 counted before building it (2026-12-04).** Would keeping a wire whose strand is
+as it was the round before give "most of p2's time back", as section 3 expected? No. Every
+strand drawn was put in a class by what the same attempt had drawn before on its layer, and
+the search's pieces summed (lab `keep-count.diff`, the same boards as main):
+
+| share of the search's pieces | easy2350 | p2-132-usb6 |
+|---|---|---|
+| the first drawing of each attempt | 9% | 3% |
+| later drawings: a line not seen before (pulled tight, bends to 0.05 mm) | 41% | 51% |
+| later drawings: the same line, its gaps other ones (a via went in near it) | 13% | 12% |
+| later drawings: the same gaps as a strand drawn before | 18% | 15% |
+| a wire drawn again inside one drawing, to give way | 18% | 19% |
+
+Keeping wires can save at most the third and fourth rows: a quarter of the search, a seventh
+of a p2 route, and less than that where the wire would have come out the same from the memo.
+A p2 route draws the whole board 176 times, 35 for each of its five attempts, and in each
+drawing some 160 of 1,050 strands lie on a line the attempt has not drawn before. Those and
+the give-ways are the cost: 20,000 to 30,000 pieces a search against 6,500 in a first
+drawing, and on easy2350 two thirds of all pieces are tried in the 862 searches that run into
+the limit of 60,000. Whatever makes those searches shorter changes what they answer, and so
+the board. Step 1.2 is not built.
+
+**The trial's time measured properly.** Each request searched with the old figure and with
+the trial's inside one easy2350 route (the old answer used): 55.6 s against 32.8 s, 41% off
+the search. The whole-route times above do not show it because the trial's boards differ,
+and so do the rounds their routes take. I had counted the trial's pieces and not measured
+its time before sending it to be judged.
+
 **Not done, and what they would take:**
 
 - A map changed in place when a via goes in or out, instead of made again from the kept
