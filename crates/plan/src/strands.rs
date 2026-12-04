@@ -30,7 +30,9 @@ pub struct Strand {
 /// One layer's room and the strands laid in it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Sheet {
-    pub space: Space,
+    /// The layer's room. It is made once and never changed, so a copy of a sheet shares it:
+    /// a plan is copied for every way that is tried, and the room is most of a sheet.
+    pub space: std::sync::Arc<Space>,
     pub strands: Vec<Strand>,
     /// For each edge, the strands that cross it in order from its first corner to its second,
     /// each with which of that strand's crossings this is.
@@ -123,7 +125,7 @@ impl Marks {
 impl Sheet {
     pub fn new(space: Space) -> Sheet {
         let on = vec![Vec::new(); space.edges.len()];
-        Sheet { space, strands: Vec::new(), on, placed: Default::default(), stood: Default::default() }
+        Sheet { space: std::sync::Arc::new(space), strands: Vec::new(), on, placed: Default::default(), stood: Default::default() }
     }
 
     /// Where a via of `net` at spot `c` would stand here, as the strands lie: the triangle
@@ -776,6 +778,24 @@ impl Sheet {
                 Some((e, self.span(board, e, me, &nets[..at], &nets[at + 1..])))
             })
             .collect();
+        // Pulled tight before, from the same ends through the same gaps with the same room
+        // in each: it comes to the same points, and they are known.
+        let known = self.space.spots.sketched.0.get(self.space.layer);
+        let pull = known.map(|_| {
+            let bits = |p: P| [p[0].to_bits(), p[1].to_bits()];
+            let mut pull = Vec::with_capacity(4 + 6 * spans.len());
+            pull.extend(bits(a).into_iter().chain(bits(b)));
+            for &(e, (lo, hi)) in &spans {
+                let v = self.space.edges[e].v;
+                pull.extend(bits(self.space.verts[v[0]]).into_iter().chain(bits(self.space.verts[v[1]])).chain([lo.to_bits(), hi.to_bits()]));
+            }
+            crate::space::Pull(pull)
+        });
+        if let (Some(known), Some(pull)) = (known, &pull)
+            && let Some(pts) = known.lock().unwrap_or_else(|e| e.into_inner()).get(pull)
+        {
+            return pts.to_vec();
+        }
         let mut pts: Vec<P> = std::iter::once(a).chain(spans.iter().map(|&(e, sp)| self.nearest(e, sp, a, b))).chain(std::iter::once(b)).collect();
         for _ in 0..200 {
             let mut moved: f64 = 0.0;
@@ -788,6 +808,13 @@ impl Sheet {
             if moved < 1e-4 {
                 break;
             }
+        }
+        if let (Some(known), Some(pull)) = (known, pull) {
+            let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+            if known.len() >= crate::space::PULLS {
+                known.clear();
+            }
+            known.insert(pull, std::sync::Arc::new(pts.clone()));
         }
         pts
     }

@@ -12,10 +12,10 @@ use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 /// A map whose keys are a few small numbers: hashed with a multiply and a turn each, which
 /// is all such keys need. A search looks its places up millions of times, and the standard
 /// hash, made to withstand keys chosen to collide, was a good part of what a search took.
-pub(crate) type Map<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+pub type Map<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
 
 #[derive(Default)]
-pub(crate) struct Quick(u64);
+pub struct Quick(u64);
 
 impl std::hash::Hasher for Quick {
     fn finish(&self) -> u64 {
@@ -123,6 +123,10 @@ pub struct Spots {
     pub kept: std::collections::HashMap<usize, Vec<usize>>,
     /// The sides the triangulation could not take ([`Space::new`]), found so far.
     pub left_out: LeftOut,
+    /// What of each layer's map does not turn on the plan's vias ([`Base`]), as last made.
+    pub bases: Bases,
+    /// Strands pulled tight before ([`crate::strands::Sheet::sketch`]), layer by layer.
+    pub sketched: Sketched,
     /// Pins with a hole, each with a layer on which its spokes are no obstacles: they shut
     /// another pad in there, and the pin has spokes enough on another layer (KiCad leaves a
     /// pad no spoke reaches on a layer be, and so does the checker while another layer joins
@@ -196,6 +200,171 @@ pub fn middles(board: &Board) -> std::collections::HashMap<ItemId, P> {
         out.insert(id, nearest);
     }
     out
+}
+
+/// What of a layer's map is the same whatever vias the plan has: the board's own obstacles, the
+/// triangulation of their corners as it stands before the first via goes in, and which obstacle
+/// each triangle met so far lies in. A map is made again every time a via goes in or comes out,
+/// thousands of times in a run, and all but the vias is the same each time: the next map starts
+/// from a copy of this triangulation and adds its vias, which is step for step what making it
+/// from nothing does, so the map is the same map. It is used only while the obstacles (and so
+/// the board they were read from), the rule areas and the sides left out are what it was made
+/// with: each map is still told its obstacles afresh and they are compared.
+pub struct Base {
+    obstacles: Vec<Obstacle>,
+    /// What a strand may end on among them, and where the board's edge and cut-outs begin.
+    ends: HashMap<End, usize>,
+    first_edge: usize,
+    /// The planning ([`Frozen`]) and the spots it was last found to be right for.
+    seen: std::sync::Mutex<Option<(u64, std::sync::Weak<Spots>)>>,
+    /// The rule areas that bar some nets on the layer, each by its number and outline.
+    bars: Vec<(usize, Vec<P>)>,
+    /// The sides of those obstacles that were left out of the triangulation.
+    left_out: Vec<(usize, usize)>,
+    cdt: ConstrainedDelaunayTriangulation<Point2<f64>>,
+    at: Map<(i64, i64), spade::handles::FixedVertexHandle>,
+    owner: Map<(i64, i64), usize>,
+    /// The obstacles whose boxes reach into each square millimetre, in their order.
+    held: Map<(i64, i64), Vec<usize>>,
+    /// For the middle of each triangle met so far (its two numbers bit for bit): the first of
+    /// the obstacles it lies in, and the rule areas it lies in.
+    inside: std::sync::Mutex<Middles>,
+}
+
+impl Base {
+    /// Whether this base was found right for `spots` in the planning `token` is of: its
+    /// obstacles are then the board's still, and need not be read off it again.
+    fn seen_by(&self, token: u64, spots: &Arc<Spots>) -> bool {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(t, s)| *t == token && std::ptr::eq(s.as_ptr(), Arc::as_ptr(spots)))
+    }
+}
+
+thread_local! {
+    /// The planning this thread is in: its number, and where the board it holds is.
+    static FROZEN: std::cell::Cell<(u64, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// A board held for planning on: while this is there the board is borrowed and cannot change,
+/// so what a map read off it once ([`Base`]) is good for every map made of it on this thread
+/// until it goes. Each planning has a number no other has. One begun inside another on the
+/// same board is the same planning.
+pub struct Frozen<'a> {
+    before: (u64, usize),
+    board: std::marker::PhantomData<&'a Board>,
+}
+
+impl<'a> Frozen<'a> {
+    pub fn hold(board: &'a Board) -> Frozen<'a> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let before = FROZEN.with(|f| f.get());
+        let here = board as *const Board as usize;
+        if before.0 == 0 || before.1 != here {
+            FROZEN.with(|f| f.set((NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), here)));
+        }
+        Frozen { before, board: std::marker::PhantomData }
+    }
+
+    /// The number of the planning this thread is in, if it is on `board`.
+    fn token(board: &Board) -> Option<u64> {
+        let (token, here) = FROZEN.with(|f| f.get());
+        (token != 0 && here == board as *const Board as usize).then_some(token)
+    }
+
+    /// What a thread started inside a planning is to be told, to be in it too: for as long
+    /// as the thread that started it waits for it.
+    pub(crate) fn passed_on() -> (u64, usize) {
+        FROZEN.with(|f| f.get())
+    }
+
+    pub(crate) fn taken_up(planning: (u64, usize)) {
+        FROZEN.with(|f| f.set(planning));
+    }
+}
+
+impl Drop for Frozen<'_> {
+    fn drop(&mut self) {
+        FROZEN.with(|f| f.set(self.before));
+    }
+}
+
+/// For a triangle's middle, bit for bit: the first of the board's own obstacles it lies in,
+/// and the rule areas it lies in.
+type Middles = Map<(u64, u64), (Option<usize>, u64)>;
+
+/// The square millimetre a point is in.
+fn cell(p: P) -> (i64, i64) {
+    ((p[0]).floor() as i64, (p[1]).floor() as i64)
+}
+
+/// The square millimetres a polygon's box reaches from and to.
+fn cells(poly: &[P]) -> ((i64, i64), (i64, i64)) {
+    let lo = cell([poly.iter().map(|p| p[0]).fold(f64::MAX, f64::min), poly.iter().map(|p| p[1]).fold(f64::MAX, f64::min)]);
+    let hi = cell([poly.iter().map(|p| p[0]).fold(f64::MIN, f64::max), poly.iter().map(|p| p[1]).fold(f64::MIN, f64::max)]);
+    (lo, hi)
+}
+
+/// No more middles than this are kept for a layer ([`Base::inside`]): a layer has some tens of
+/// thousands of triangles, and each via that comes or goes makes a few that were not there.
+const MIDDLES: usize = 150_000;
+
+/// [`Base`] of each layer, as last made. A copy of the spots shares them: each is checked
+/// against the obstacles before it is used.
+#[derive(Default)]
+pub struct Bases(std::sync::Mutex<Map<usize, Arc<Base>>>);
+
+impl Clone for Bases {
+    fn clone(&self) -> Bases {
+        Bases(std::sync::Mutex::new(self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()))
+    }
+}
+
+impl std::fmt::Debug for Bases {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Bases")
+    }
+}
+
+/// What a strand pulled tight turns on, number for number: its two ends, and for each gap it
+/// crosses the gap's two corners and how far along it the strand may lie.
+#[derive(PartialEq, Eq)]
+pub struct Pull(pub Vec<u64>);
+
+impl std::hash::Hash for Pull {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for &x in &self.0 {
+            state.write_u64(x);
+        }
+    }
+}
+
+/// No more strands than this are kept for a layer ([`Sketched`]): at more, all are let go and
+/// the keeping starts again. A layer has some hundreds of strands laid at a time, and what is
+/// kept for each is a few thousand bytes.
+pub const PULLS: usize = 4_000;
+
+/// For each layer, the strands pulled tight so far, each by what it turned on ([`Pull`]): the
+/// points it came to. Where the strands lie is asked again whenever one is laid or lifted and
+/// whenever the layer is triangulated again, and all but the few beside the change turn on
+/// what they did before and come to the same points. A copy of the spots starts with none.
+#[derive(Default)]
+pub struct Sketched(pub Vec<std::sync::Mutex<Map<Pull, Arc<Vec<P>>>>>);
+
+impl Sketched {
+    pub fn new(layers: usize) -> Sketched {
+        Sketched((0..layers).map(|_| Default::default()).collect())
+    }
+}
+
+impl Clone for Sketched {
+    fn clone(&self) -> Sketched {
+        Sketched::new(self.0.len())
+    }
+}
+
+impl std::fmt::Debug for Sketched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sketched")
+    }
 }
 
 /// For each layer, the sides of the board's own obstacles and of its rule areas that the
@@ -358,7 +527,7 @@ pub enum What {
     Edge,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Obstacle {
     pub what: What,
     /// 0 for none.
@@ -442,15 +611,14 @@ pub struct Space {
     /// The spots in each triangle.
     #[serde(skip)]
     pub tri_spots: Vec<Vec<usize>>,
-    /// For each edge, the most room it has whatever its length: how far one of its corners is
-    /// from a side of an obstacle that starts at its other corner and leans over it
-    /// ([`Space::leant_on`]).
+    /// For each edge, the room each side of an obstacle that leans over it leaves it, with
+    /// the obstacle the side is of ([`Space::leant_on`]): whatever the edge's length it has no
+    /// more room than the least of these, and a strand of an obstacle's own net is not kept
+    /// off that obstacle's side ([`Space::width_for`]). Worked out for an edge when it is first
+    /// asked about: a map is made again whenever a via goes in or out, and most of its edges
+    /// are never asked about before the next is made.
     #[serde(skip)]
-    cap: Vec<f64>,
-    /// The same for each side that leans over the edge, with the obstacle the side is of: a
-    /// strand of that obstacle's own net is not kept off it ([`Space::width_for`]).
-    #[serde(skip)]
-    caps: Vec<Vec<(f64, usize)>>,
+    caps: Vec<std::sync::OnceLock<Vec<(f64, usize)>>>,
     /// For each corner, the far corners of the obstacle sides that meet at it.
     #[serde(skip)]
     sides_at: Vec<Vec<usize>>,
@@ -769,7 +937,7 @@ fn quietly<T>(work: impl FnOnce() -> T) -> std::thread::Result<T> {
 /// were split where they cross, which the library ends by a panic (studio-amp's compute board,
 /// 2026-11-26: each way of the run died of it in turn, seven hours in). The triangle is then
 /// looked for among them all, which finds the same one: no two overlap.
-fn triangle_of(cdt: &ConstrainedDelaunayTriangulation<Point2<f64>>, tri_of: &HashMap<usize, usize>, count: usize, corners: impl Fn(usize) -> [P; 3], p: P) -> Option<usize> {
+fn triangle_of(cdt: &ConstrainedDelaunayTriangulation<Point2<f64>>, tri_of: &Map<usize, usize>, count: usize, corners: impl Fn(usize) -> [P; 3], p: P) -> Option<usize> {
     let clear = |t: usize| {
         let c = corners(t);
         (0..3).all(|i| {
@@ -786,10 +954,9 @@ fn triangle_of(cdt: &ConstrainedDelaunayTriangulation<Point2<f64>>, tri_of: &Has
 }
 
 impl Space {
-    /// The room on `layer` of `board`, tracks and vias that are not locked left out (strip the
-    /// board first: see [`crate::strip`]), with the plan's `vias` (each a middle and a net) as
-    /// obstacles, and each of `spots` found in its triangle.
-    pub fn new(board: &Board, layer: usize, vias: &[(P, u32)], spots: &Arc<Spots>) -> Space {
+    /// The board's own obstacles on `layer`, with what a strand may end on among them and
+    /// where the board's edge and cut-outs begin: all of a map's obstacles but the plan's vias.
+    fn own(board: &Board, layer: usize, spots: &Arc<Spots>) -> (Vec<Obstacle>, HashMap<End, usize>, usize) {
         let mut obstacles = Vec::new();
         let mut ends = HashMap::new();
         let opened = |opening: Option<(u64, Nm)>| opening.filter(|o| o.0 & (1 << layer) != 0).map_or(0.0, |o| (o.1 + board.mask_margin()) as f64 / 1e6);
@@ -871,7 +1038,7 @@ impl Space {
         pads.sort();
         let others: Vec<(ItemId, u32, board::BBox)> = board.items().filter(|(_, i)| matches!(i.kind, Kind::Pad { .. }) && i.on(layer)).filter_map(|(id, i)| Some((id, i.net, board.bbox(id)?))).collect();
         for pad in pads {
-            let mut of = spokes.remove(&pad).unwrap_or_default();
+            let of = spokes.remove(&pad).unwrap_or_default();
             let Some(&(_, first)) = of.first() else { continue };
             let Kind::Spoke { need, clearance, .. } = first.kind else { continue };
             // A pad with fewer spokes than it needs has none worth a wire's way: it is short
@@ -891,7 +1058,10 @@ impl Space {
                     })
                     .fold(f64::MAX, f64::min)
             };
-            of.sort_by(|a, b| room(b.0, b.1.net).total_cmp(&room(a.0, a.1.net)).then(a.0.cmp(&b.0)));
+            // (Each spoke's room is found once: it is the least over every other pad.)
+            let mut by_room: Vec<(f64, (ItemId, &board::Item))> = of.into_iter().map(|s| (room(s.0, s.1.net), s)).collect();
+            by_room.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.0.cmp(&b.1.0)));
+            let of: Vec<(ItemId, &board::Item)> = by_room.into_iter().map(|s| s.1).collect();
             // A round pad is held as its middle line: a spoke starts at the pad's middle, and
             // only the part of it past the pad's edge is there to keep from.
             let round = board.item(pad).and_then(|p| slim(&p.shape)).map(|(line, reach)| (line[0], line[line.len() - 2], reach));
@@ -947,6 +1117,26 @@ impl Space {
         for l in &loops {
             obstacles.push(Obstacle { what: What::Edge, net: 0, item: None, centre: centre(l), poly: l.clone(), reach: 0.0, mask: 0.0, hole: 0.0, past: 0.0 });
         }
+        (obstacles, ends, first_edge)
+    }
+
+    /// The room on `layer` of `board`, tracks and vias that are not locked left out (strip the
+    /// board first: see [`crate::strip`]), with the plan's `vias` (each a middle and a net) as
+    /// obstacles, and each of `spots` found in its triangle.
+    pub fn new(board: &Board, layer: usize, vias: &[(P, u32)], spots: &Arc<Spots>) -> Space {
+        let opened = |opening: Option<(u64, Nm)>| opening.filter(|o| o.0 & (1 << layer) != 0).map_or(0.0, |o| (o.1 + board.mask_margin()) as f64 / 1e6);
+        // The board's own obstacles: read off the board, or, where this board is being
+        // planned on and the layer's base was made of it for these spots since that began,
+        // the base's ([`Frozen`]: the board cannot have changed).
+        let frozen = Frozen::token(board);
+        let at_hand: Option<Arc<Base>> = spots.bases.0.lock().unwrap_or_else(|e| e.into_inner()).get(&layer).cloned();
+        let known_good = at_hand.as_ref().filter(|base| frozen.is_some_and(|token| base.seen_by(token, spots)));
+        let (mut obstacles, mut ends, first_edge) = match known_good {
+            Some(base) => (base.obstacles.clone(), base.ends.clone(), base.first_edge),
+            None => Space::own(board, layer, spots),
+        };
+        debug_assert!(known_good.is_none() || Space::own(board, layer, spots) == (obstacles.clone(), ends.clone(), first_edge), "a board changed while it was planned on");
+        let unread = known_good.is_some();
         let first_site = obstacles.len();
         for (k, &(at, net)) in vias.iter().enumerate() {
             ends.insert(End::Site(k), obstacles.len());
@@ -965,34 +1155,46 @@ impl Space {
         // side, which is no wall in it: the checker still refuses a wire across it.
         let key = |p: P| ((p[0] * 1e6).round() as i64, (p[1] * 1e6).round() as i64);
         let bars_here: Vec<usize> = (0..spots.bars.len().min(64)).filter(|&k| !spots.bars[k].nets[layer].is_empty()).collect();
-        type Made = (ConstrainedDelaunayTriangulation<Point2<f64>>, HashMap<(i64, i64), usize>, HashMap<(i64, i64), u64>);
+        // (The maps by a corner's place are only ever looked things up in, a few for every
+        // corner of every map made: the quick hash.)
+        type Made = (ConstrainedDelaunayTriangulation<Point2<f64>>, Map<(i64, i64), usize>, Map<(i64, i64), u64>);
         // A side of the board's own keeps its place from one map to the next, and is left out
         // from the first: a via's does not, and is found again.
         let lasting = |(k, i): (usize, usize)| if k < first_site { Some((false, k, i)) } else { k.checked_sub(obstacles.len()).map(|b| (true, b, i)) };
         let known: Vec<Side> = spots.left_out.0.lock().unwrap_or_else(|e| e.into_inner()).get(&layer).cloned().unwrap_or_default();
         let mut left_out: Vec<(usize, usize)> = known.iter().map(|&(bar, k, i)| (if bar { obstacles.len() + k } else { k }, i)).collect();
-        let (cdt, owner, bar_at) = loop {
-            // The side being added: an obstacle's (or, past the obstacles, a rule area's) and
-            // which of its sides.
-            let adding = std::cell::Cell::new((usize::MAX, 0));
-            let made = quietly(|| -> Option<Made> {
-                let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
-                let mut at: HashMap<(i64, i64), spade::handles::FixedVertexHandle> = HashMap::new();
-                let mut owner: HashMap<(i64, i64), usize> = HashMap::new();
-                let mut bar_at: HashMap<(i64, i64), u64> = HashMap::new();
-                // The outlines of rule areas that bar some nets here come after the obstacles,
-                // as sides of triangles, so that each triangle is wholly in or out of each.
-                // Their corners belong to no obstacle and nothing keeps a distance from them.
-                let polys = obstacles.iter().map(|o| &o.poly).chain(bars_here.iter().map(|&k| &spots.bars[k].poly));
-                for (k, poly) in polys.enumerate() {
+        // The sides of the board's own obstacles among them, in order: what a base was made
+        // without.
+        let own = |left_out: &[(usize, usize)]| {
+            let mut own: Vec<(usize, usize)> = left_out.iter().copied().filter(|s| s.0 < first_site).collect();
+            own.sort_unstable();
+            own
+        };
+        // The layer's base, if it was made of these obstacles and rule areas without these
+        // sides: the triangulation then starts as a copy of its, with only the vias and the
+        // rule areas to add, which is what is left to do when it is made from nothing.
+        let same_bars = |base: &Base| base.bars.len() == bars_here.len() && base.bars.iter().zip(&bars_here).all(|(b, &k)| b.0 == k && b.1 == spots.bars[k].poly);
+        let kept = at_hand.filter(|base| (unread || base.obstacles[..] == obstacles[..first_site]) && same_bars(base) && base.left_out == own(&left_out));
+        // One polygon's corners and sides put into the triangulation: `k` its number among
+        // the obstacles and, past them, the rule areas.
+        let from_base = kept.as_ref().and_then(|base| {
+            quietly(|| -> Made {
+                let mut cdt = base.cdt.clone();
+                let mut at: Map<(i64, i64), spade::handles::FixedVertexHandle> = Map::default();
+                let mut owner: Map<(i64, i64), usize> = Map::default();
+                let mut bar_at: Map<(i64, i64), u64> = Map::default();
+                let polys = obstacles[first_site..].iter().map(|o| &o.poly).chain(bars_here.iter().map(|&k| &spots.bars[k].poly));
+                for (k, poly) in polys.enumerate().map(|(k, poly)| (first_site + k, poly)) {
                     let mut hs = Vec::with_capacity(poly.len());
                     for &p in poly.iter() {
                         if k < obstacles.len() {
-                            owner.entry(key(p)).or_insert(k);
+                            if !base.owner.contains_key(&key(p)) {
+                                owner.entry(key(p)).or_insert(k);
+                            }
                         } else {
                             *bar_at.entry(key(p)).or_default() |= 1 << bars_here[k - obstacles.len()];
                         }
-                        let h = match at.get(&key(p)) {
+                        let h = match base.at.get(&key(p)).or_else(|| at.get(&key(p))) {
                             Some(&h) => Some(h),
                             None => cdt.insert(Point2::new(p[0], p[1])).ok().inspect(|&h| _ = at.insert(key(p), h)),
                         };
@@ -1001,45 +1203,136 @@ impl Space {
                     for i in 0..hs.len() {
                         let (a, b) = (hs[i], hs[(i + 1) % hs.len()]);
                         if a != b && !left_out.contains(&(k, i)) {
-                            adding.set((k, i));
                             cdt.add_constraint_and_split(a, b, |p| p);
                         }
                     }
                 }
-                Some((cdt, owner, bar_at))
-            });
-            match made {
-                Ok(Some(map)) => break map,
-                Ok(None) => unreachable!(),
-                Err(panic) => {
-                    // The same side twice, or too many: not this fault.
-                    if adding.get().0 == usize::MAX || left_out.contains(&adding.get()) || left_out.len() >= LEFT_OUT {
-                        std::panic::resume_unwind(panic);
+                (cdt, owner, bar_at)
+            })
+            .ok()
+        });
+        // Made from nothing: with no base that fits, or where the triangulation stopped on a
+        // side of a via or of a rule area, which is then found and left out as it always was.
+        let (cdt, owner, bar_at, base) = match (from_base, kept) {
+            (Some((cdt, owner, bar_at)), Some(base)) => (cdt, owner, bar_at, base),
+            _ => {
+                // The triangulation as it stood before the first via, with what it was made
+                // without: the base for the maps to come.
+                type Before = (ConstrainedDelaunayTriangulation<Point2<f64>>, Map<(i64, i64), spade::handles::FixedVertexHandle>, Map<(i64, i64), usize>);
+                let before: std::cell::RefCell<Option<Before>> = std::cell::RefCell::new(None);
+                let (cdt, owner, bar_at) = loop {
+                    // The side being added: an obstacle's (or, past the obstacles, a rule area's) and
+                    // which of its sides.
+                    let adding = std::cell::Cell::new((usize::MAX, 0));
+                    let made = quietly(|| -> Option<Made> {
+                        let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+                        let mut at: Map<(i64, i64), spade::handles::FixedVertexHandle> = Map::default();
+                        let mut owner: Map<(i64, i64), usize> = Map::default();
+                        let mut bar_at: Map<(i64, i64), u64> = Map::default();
+                        // The outlines of rule areas that bar some nets here come after the obstacles,
+                        // as sides of triangles, so that each triangle is wholly in or out of each.
+                        // Their corners belong to no obstacle and nothing keeps a distance from them.
+                        let polys = obstacles.iter().map(|o| &o.poly).chain(bars_here.iter().map(|&k| &spots.bars[k].poly));
+                        for (k, poly) in polys.enumerate() {
+                            if k == first_site {
+                                *before.borrow_mut() = Some((cdt.clone(), at.clone(), owner.clone()));
+                            }
+                            let mut hs = Vec::with_capacity(poly.len());
+                            for &p in poly.iter() {
+                                if k < obstacles.len() {
+                                    owner.entry(key(p)).or_insert(k);
+                                } else {
+                                    *bar_at.entry(key(p)).or_default() |= 1 << bars_here[k - obstacles.len()];
+                                }
+                                let h = match at.get(&key(p)) {
+                                    Some(&h) => Some(h),
+                                    None => cdt.insert(Point2::new(p[0], p[1])).ok().inspect(|&h| _ = at.insert(key(p), h)),
+                                };
+                                hs.extend(h);
+                            }
+                            for i in 0..hs.len() {
+                                let (a, b) = (hs[i], hs[(i + 1) % hs.len()]);
+                                if a != b && !left_out.contains(&(k, i)) {
+                                    adding.set((k, i));
+                                    cdt.add_constraint_and_split(a, b, |p| p);
+                                }
+                            }
+                        }
+                        // With no via and no rule area, the whole of it is the base.
+                        if obstacles.len() + bars_here.len() == first_site {
+                            *before.borrow_mut() = Some((cdt.clone(), at.clone(), owner.clone()));
+                        }
+                        Some((cdt, owner, bar_at))
+                    });
+                    match made {
+                        Ok(Some(map)) => break map,
+                        Ok(None) => unreachable!(),
+                        Err(panic) => {
+                            // The same side twice, or too many: not this fault.
+                            if adding.get().0 == usize::MAX || left_out.contains(&adding.get()) || left_out.len() >= LEFT_OUT {
+                                std::panic::resume_unwind(panic);
+                            }
+                            left_out.push(adding.get());
+                        }
                     }
-                    left_out.push(adding.get());
+                };
+                let found: Vec<Side> = left_out.iter().filter_map(|&side| lasting(side)).filter(|side| !known.contains(side)).collect();
+                if !found.is_empty() {
+                    let mut all = spots.left_out.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let of_layer = all.entry(layer).or_default();
+                    let new: Vec<_> = found.into_iter().filter(|side| !of_layer.contains(side)).collect();
+                    if !new.is_empty() {
+                        // Said once for a layer, however many plans of the board are made.
+                        static SAID: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
+                        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                        if !said.contains(&(board.layers[layer].clone(), new.len())) {
+                            said.push((board.layers[layer].clone(), new.len()));
+                            eprintln!("plan: {} left out of the map of {}: the triangulation could not take {}", if new.len() == 1 { "a side".to_string() } else { format!("{} sides", new.len()) }, board.layers[layer], if new.len() == 1 { "it" } else { "them" });
+                        }
+                        of_layer.extend(new);
+                    }
                 }
+                let (before_cdt, before_at, before_owner) = before.into_inner().expect("the triangulation was made past its obstacles");
+                // The obstacles whose boxes reach into each square millimetre, in their order: a
+                // triangle is inside the first obstacle that holds its middle, and there are
+                // thousands of each.
+                let mut held: Map<(i64, i64), Vec<usize>> = Map::default();
+                for (k, o) in obstacles[..first_site].iter().enumerate() {
+                    if o.what == What::Edge || o.poly.is_empty() {
+                        continue;
+                    }
+                    let (lo, hi) = cells(&o.poly);
+                    for x in lo.0..=hi.0 {
+                        for y in lo.1..=hi.1 {
+                            held.entry((x, y)).or_default().push(k);
+                        }
+                    }
+                }
+                let base = Arc::new(Base {
+                    ends: ends.iter().filter(|(e, _)| !matches!(e, End::Site(_))).map(|(&e, &o)| (e, o)).collect(),
+                    first_edge,
+                    seen: Default::default(),
+                    obstacles: obstacles[..first_site].to_vec(),
+                    bars: bars_here.iter().map(|&k| (k, spots.bars[k].poly.clone())).collect(),
+                    left_out: own(&left_out),
+                    cdt: before_cdt,
+                    at: before_at,
+                    owner: before_owner,
+                    held,
+                    inside: Default::default(),
+                });
+                spots.bases.0.lock().unwrap_or_else(|e| e.into_inner()).insert(layer, base.clone());
+                (cdt, owner, bar_at, base)
             }
         };
-        let found: Vec<Side> = left_out.iter().filter_map(|&side| lasting(side)).filter(|side| !known.contains(side)).collect();
-        if !found.is_empty() {
-            let mut all = spots.left_out.0.lock().unwrap_or_else(|e| e.into_inner());
-            let of_layer = all.entry(layer).or_default();
-            let new: Vec<_> = found.into_iter().filter(|side| !of_layer.contains(side)).collect();
-            if !new.is_empty() {
-                // Said once for a layer, however many plans of the board are made.
-                static SAID: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
-                let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-                if !said.contains(&(board.layers[layer].clone(), new.len())) {
-                    said.push((board.layers[layer].clone(), new.len()));
-                    eprintln!("plan: {} left out of the map of {}: the triangulation could not take {}", if new.len() == 1 { "a side".to_string() } else { format!("{} sides", new.len()) }, board.layers[layer], if new.len() == 1 { "it" } else { "them" });
-                }
-                of_layer.extend(new);
-            }
+        if let Some(token) = frozen {
+            *base.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some((token, Arc::downgrade(spots)));
         }
 
         let verts: Vec<P> = cdt.vertices().map(|v| [v.position().x, v.position().y]).collect();
-        let vert_of = verts.iter().map(|&p| owner.get(&key(p)).copied()).collect();
-        let bar_of = verts.iter().map(|&p| bar_at.get(&key(p)).copied().unwrap_or(0)).collect();
+        // (Made from nothing, `owner` has every corner and says what the base's does.)
+        let vert_of = verts.iter().map(|&p| owner.get(&key(p)).or_else(|| base.owner.get(&key(p))).copied()).collect();
+        let bar_of = if bar_at.is_empty() { vec![0; verts.len()] } else { verts.iter().map(|&p| bar_at.get(&key(p)).copied().unwrap_or(0)).collect() };
         let mut edges: Vec<Edge> = cdt
             .undirected_edges()
             .map(|e| {
@@ -1047,26 +1340,21 @@ impl Space {
                 Edge { v: [a.index(), b.index()], t: [None, None], len: dist(verts[a.index()], verts[b.index()]) }
             })
             .collect();
-        // The obstacles whose boxes reach into each square millimetre, in their order: a
-        // triangle is inside the first obstacle that holds its middle, and there are thousands
-        // of each.
-        let cell = |p: P| ((p[0]).floor() as i64, (p[1]).floor() as i64);
-        let mut held: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-        for (k, o) in obstacles.iter().enumerate() {
-            if o.what == What::Edge || o.poly.is_empty() {
-                continue;
-            }
-            let lo = cell([o.poly.iter().map(|p| p[0]).fold(f64::MAX, f64::min), o.poly.iter().map(|p| p[1]).fold(f64::MAX, f64::min)]);
-            let hi = cell([o.poly.iter().map(|p| p[0]).fold(f64::MIN, f64::max), o.poly.iter().map(|p| p[1]).fold(f64::MIN, f64::max)]);
+        // The plan's vias whose boxes reach into each square millimetre, in their order: the
+        // board's own obstacles are in the base, and come before them.
+        let mut held_vias: Map<(i64, i64), Vec<usize>> = Map::default();
+        for (k, o) in obstacles.iter().enumerate().skip(first_site) {
+            let (lo, hi) = cells(&o.poly);
             for x in lo.0..=hi.0 {
                 for y in lo.1..=hi.1 {
-                    held.entry((x, y)).or_default().push(k);
+                    held_vias.entry((x, y)).or_default().push(k);
                 }
             }
         }
+        let mut middles = base.inside.lock().unwrap_or_else(|e| e.into_inner());
         let mut tris = Vec::new();
         // The triangle each face of the triangulation is.
-        let mut tri_of: HashMap<usize, usize> = HashMap::new();
+        let mut tri_of: Map<usize, usize> = Map::default();
         for f in cdt.inner_faces() {
             tri_of.insert(f.fix().index(), tris.len());
             let v = f.vertices().map(|v| v.index());
@@ -1074,26 +1362,58 @@ impl Space {
             let ae = f.adjacent_edges().map(|e| e.as_undirected().index());
             let e = [ae[1], ae[2], ae[0]];
             let c = [(verts[v[0]][0] + verts[v[1]][0] + verts[v[2]][0]) / 3.0, (verts[v[0]][1] + verts[v[1]][1] + verts[v[2]][1]) / 3.0];
-            // Off the board counts as inside its edge.
-            let off = loops.first().is_some_and(|l| !inside(c, l)) || loops.iter().skip(1).any(|l| inside(c, l));
-            let inside = if off {
-                Some(first_edge)
-            } else {
-                held.get(&cell(c)).and_then(|of| of.iter().copied().find(|&k| inside(c, &obstacles[k].poly)))
+            // Which of the board's own obstacles it is in, and which rule areas: asked once
+            // for a triangle, which is there again in the next map unless a via came or went
+            // beside it. Off the board counts as inside its edge.
+            let bits = (c[0].to_bits(), c[1].to_bits());
+            let (own, bars) = match middles.get(&bits) {
+                Some(&known) => known,
+                None => {
+                    let loops = &obstacles[first_edge..first_site];
+                    let off = loops.first().is_some_and(|l| !inside(c, &l.poly)) || loops.iter().skip(1).any(|l| inside(c, &l.poly));
+                    let own = if off { Some(first_edge) } else { base.held.get(&cell(c)).and_then(|of| of.iter().copied().find(|&k| inside(c, &obstacles[k].poly))) };
+                    let bars = bars_here.iter().filter(|&&k| self::inside(c, &spots.bars[k].poly)).fold(0u64, |m, &k| m | 1 << k);
+                    if middles.len() < MIDDLES {
+                        middles.insert(bits, (own, bars));
+                    }
+                    (own, bars)
+                }
             };
+            // In none of those: in the first of the plan's vias that holds it.
+            let inside = own.or_else(|| held_vias.get(&cell(c)).and_then(|of| of.iter().copied().find(|&k| inside(c, &obstacles[k].poly))));
             for &x in &e {
                 let slot = if edges[x].t[0].is_none() { 0 } else { 1 };
                 edges[x].t[slot] = Some(tris.len());
             }
-            let bars = bars_here.iter().filter(|&&k| self::inside(c, &spots.bars[k].poly)).fold(0u64, |m, &k| m | 1 << k);
             tris.push(Tri { v, e, inside, bars });
         }
+        drop(middles);
         let sites: Vec<Site> = (0..vias.len()).map(|k| Site { obstacle: first_site + k }).collect();
         // Each spot in its triangle, found by walking the triangulation: there are many of both.
         let mut spot_tri = vec![None; spots.at.len()];
         let mut tri_spots = vec![Vec::new(); tris.len()];
+        // The plan's vias by the square each is in, a square as wide as two vias must be
+        // apart: a spot too near a via has it in its own square or one beside it, and two
+        // squares each way are looked in, so that no rounding of where a square ends can hide
+        // one. (There are thousands of spots and hundreds of vias, and every spot was held
+        // against every via.)
+        let square = |p: P| ((p[0] / spots.apart).floor() as i64, (p[1] / spots.apart).floor() as i64);
+        let by_square = spots.apart.is_finite() && spots.apart > 0.0;
+        let mut standing: Map<(i64, i64), Vec<P>> = Map::default();
+        if by_square {
+            for &(at, _) in vias {
+                standing.entry(square(at)).or_default().push(at);
+            }
+        }
+        let too_near = |p: P| {
+            if !by_square {
+                return vias.iter().any(|&(at, _)| dist(at, p) < spots.apart);
+            }
+            let (x, y) = square(p);
+            (x - 2..=x + 2).any(|x| (y - 2..=y + 2).any(|y| standing.get(&(x, y)).is_some_and(|there| there.iter().any(|&at| dist(at, p) < spots.apart))))
+        };
         for (k, &p) in spots.at.iter().enumerate() {
-            if vias.iter().any(|&(at, _)| dist(at, p) < spots.apart) {
+            if too_near(p) {
                 continue;
             }
             let Some(t) = triangle_of(&cdt, &tri_of, tris.len(), |t| tris[t].v.map(|v| verts[v]), p) else { continue };
@@ -1102,9 +1422,8 @@ impl Space {
                 tri_spots[t].push(k);
             }
         }
-        let mut space = Space { layer, obstacles, verts, vert_of, tris, edges, ends, sites, spots: spots.clone(), spot_tri, tri_spots, cap: Vec::new(), caps: Vec::new(), sides_at: Vec::new(), bar_of };
-        space.caps = (0..space.edges.len()).map(|e| space.leant_on(e)).collect();
-        space.cap = space.caps.iter().map(|c| c.iter().map(|c| c.0).fold(f64::MAX, f64::min)).collect();
+        let mut space = Space { layer, obstacles, verts, vert_of, tris, edges, ends, sites, spots: spots.clone(), spot_tri, tri_spots, caps: Vec::new(), sides_at: Vec::new(), bar_of };
+        space.caps = (0..space.edges.len()).map(|_| std::sync::OnceLock::new()).collect();
         let mut sides_at = vec![Vec::new(); space.verts.len()];
         for (e, edge) in space.edges.iter().enumerate() {
             if !space.gap(e) {
@@ -1174,6 +1493,11 @@ impl Space {
         room
     }
 
+    /// The sides that lean over edge `e`, each with the room it leaves and its obstacle.
+    fn caps_of(&self, e: usize) -> &[(f64, usize)] {
+        self.caps.get(e).map_or(&[][..], |c| c.get_or_init(|| self.leant_on(e)).as_slice())
+    }
+
     /// The room between corner `v` and a point `p` that is to be a corner too (a via's middle):
     /// how far apart they are, or less where a side of `v`'s obstacle leans over the line
     /// between them, as [`Space::leant_on`] has it for a gap that is there: what passes
@@ -1213,7 +1537,7 @@ impl Space {
         let edge = &self.edges[e];
         let (a, b) = (self.verts[edge.v[0]], self.verts[edge.v[1]]);
         let (x, y) = ((b[0] - a[0]).abs(), (b[1] - a[1]).abs());
-        x.max(y).max((x + y) * std::f64::consts::FRAC_1_SQRT_2).min(self.cap.get(e).copied().unwrap_or(f64::MAX))
+        x.max(y).max((x + y) * std::f64::consts::FRAC_1_SQRT_2).min(self.caps_of(e).iter().map(|c| c.0).fold(f64::MAX, f64::min))
     }
 
     /// [`Space::width`] for strands that are all of `net`: a side that leans over the gap
@@ -1223,7 +1547,7 @@ impl Space {
     /// a capacitor's pad 0.5 mm from a hole of another net beside the middle of its side, and
     /// the track its designer runs straight out of that side past the hole).
     pub fn width_for(&self, e: usize, net: u32) -> f64 {
-        let caps = self.caps.get(e).map_or(&[][..], |c| c.as_slice());
+        let caps = self.caps_of(e);
         if net == 0 || caps.is_empty() {
             return self.width(e);
         }
@@ -1328,7 +1652,7 @@ mod tests {
             }
         }
         let corners: Vec<[P; 3]> = cdt.inner_faces().map(|f| f.vertices().map(|v| [v.position().x, v.position().y])).collect();
-        let tri_of: HashMap<usize, usize> = cdt.inner_faces().enumerate().map(|(t, f)| (f.fix().index(), t)).collect();
+        let tri_of: Map<usize, usize> = cdt.inner_faces().enumerate().map(|(t, f)| (f.fix().index(), t)).collect();
         let t = triangle_of(&cdt, &tri_of, corners.len(), |t| corners[t], spot).expect("the spot is well inside a triangle");
         let c = corners[t];
         let side = |a: P, b: P, q: P| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);

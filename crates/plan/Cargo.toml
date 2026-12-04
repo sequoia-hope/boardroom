@@ -9,7 +9,7 @@ license.workspace = true
 
 [dependencies]
 board = { path = "../board" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 spade = "2.15"
 
 [dev-dependencies]

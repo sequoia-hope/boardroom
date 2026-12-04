@@ -303,7 +303,7 @@ pub fn via_spots(board: &Board, tight: bool) -> Spots {
     // Not for fan-outs: there each pad's via has its own place, beside its neighbours'.
     let ways_out = if tight { Vec::new() } else { ways_out(board, apart, pitch as f64 / 1e6) };
     let kept = Spots::kept_of(board, &at);
-    Spots { at, radius: r as f64 / 1e6, apart, hole, ways_out, out_keep: (r + keep) as f64 / 1e6 + width(board, 0) / 2.0, beside: (2 * r + board.max_rule_reach()) as f64 / 1e6 + 0.01, checked: Default::default(), bars: space::bars(board), kept, left_out: Default::default(), spared: Vec::new(), holes: Vec::new(), wanted: Vec::new(), middles: space::middles(board), openings: space::openings(board) }
+    Spots { at, radius: r as f64 / 1e6, apart, hole, ways_out, out_keep: (r + keep) as f64 / 1e6 + width(board, 0) / 2.0, beside: (2 * r + board.max_rule_reach()) as f64 / 1e6 + 0.01, checked: Default::default(), bars: space::bars(board), kept, left_out: Default::default(), bases: Default::default(), sketched: space::Sketched::new(board.layers.len()), spared: Vec::new(), holes: Vec::new(), wanted: Vec::new(), middles: space::middles(board), openings: space::openings(board) }
 }
 
 /// The way straight out of each pad that stands nearer another pad of its part than two vias
@@ -709,8 +709,18 @@ fn side_by_side<T: Send + Layer, R: Send>(layers: Vec<T>, f: impl Fn(T) -> R + S
         return layers.into_iter().map(f).collect();
     }
     let f = &f;
+    // A thread for a layer is in the planning this one is in, which waits for it.
+    let planning = space::Frozen::passed_on();
     std::thread::scope(|scope| {
-        let threads: Vec<_> = layers.into_iter().map(|layer| scope.spawn(move || f(layer))).collect();
+        let threads: Vec<_> = layers
+            .into_iter()
+            .map(|layer| {
+                scope.spawn(move || {
+                    space::Frozen::taken_up(planning);
+                    f(layer)
+                })
+            })
+            .collect();
         threads.into_iter().map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
     })
 }
@@ -1716,6 +1726,7 @@ pub fn bar(board: &Board, plan: &mut Plan, out_of: &[(usize, space::GapKey)]) {
 
 /// Takes connections out of the plan, with the vias they used: left unlaid, for [`renew`].
 pub fn lift_out(board: &Board, plan: &mut Plan, which: &[usize]) {
+    let _held = space::Frozen::hold(board);
     for &c in which {
         if let Some(lifted) = lift(board, &plan.sheets, c) {
             plan.sheets = lifted;
@@ -1794,6 +1805,7 @@ pub fn shift_or(board: &Board, plan: &Plan, site: usize, to: space::P) -> Result
 /// Lifts the connections numbered `which` and lays them again, and every connection the
 /// plan has no way for with them.
 fn relay(board: &Board, plan: &mut Plan, mut which: Vec<usize>) {
+    let _held = space::Frozen::hold(board);
     which.extend(plan.left.iter().map(|l| l.connection));
     // A stub that could not be drawn goes for good, and what started from its via is laid
     // again from the pad.
@@ -1817,6 +1829,7 @@ fn relay(board: &Board, plan: &mut Plan, mut which: Vec<usize>) {
 
 /// Lays the connections numbered `which`, none of which is in the sheets, in that order.
 fn place(board: &Board, plan: &mut Plan, which: &[usize]) {
+    let _held = space::Frozen::hold(board);
     let mut sheets = std::mem::take(&mut plan.sheets);
     let dear: Vec<f64> = (0..sheets.len())
         .map(|l| match (plan.planes.contains(&l), plan.closed.contains(&l)) {
