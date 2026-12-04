@@ -213,6 +213,29 @@ standard error of 1.7, so p2 is level too: no harm shown, no gain. Its time over
 by itself. The diff is kept to go in with the next change that alters every board anyway,
 judged with it.
 
+**What a round changes, and what then fails** (2026-12-04; lab `broke-count.diff`, a count
+only). `settle` and `pour` keep the best of their rounds already, and each run of rounds
+starts from it, so going back to the best is not what is missing. Within a run a round fixes
+62% of its stuck wires and leaves about as many undrawn that were drawn before. Sorting every
+strand of every later round of a p2 route by how its line compares with the round before
+(about 1,220 strands a round, 16 undrawn):
+
+| the strand's line, against the round before | strands a round | of them undrawn | share of the undrawn |
+|---|---|---|---|
+| crosses the same gaps | 896 | 0.9 (0.1%) | 6% |
+| other gaps, bends round the same corners | 106 | 1.0 (0.9%) | 6% |
+| its connection was stuck and is laid again | 45 | 6.2 (14%) | 39% |
+| it was not stuck, and its line changed | 172 | 7.9 (4.6%) | 49% |
+
+For 125 of the 172 the corners that are not a via's are the same: only the vias the strand
+bends round or ends on differ. Two things follow. What a round leaves alone fails once in a
+thousand, so the harm of a change is beside the change and can be checked there; and half of
+what a round breaks is strands it had no call to touch. The count does not tell the planner's
+own moves (`place` lifting what is in a stuck connection's way) from a via coming or going
+beside a strand, and a strand can count as changed because a neighbour pushed its tight line.
+One round looked at on the board (In2.Cu's right-hand column, lab `broke-col.png`): eight
+wires down the column before, four after, three of the others undrawn against a via.
+
 **Step 1.2 counted before building it (2026-12-04).** Would keeping a wire whose strand is
 as it was the round before give "most of p2's time back", as section 3 expected? No. Every
 strand drawn was put in a class by what the same attempt had drawn before on its layer, and
