@@ -123,3 +123,72 @@ one gets it in step 1), so the comparison rests on numbers, not on reading code.
   but up to 2.7 h; stopping only the slow plain attempt should give the same boards at
   today's time. The owner's choice, not yet made. Local redraws change the time each attempt
   takes, so this is better decided after step 1.
+
+## 5. 2026-12-03: what a small change cost, and what was taken out without changing a board
+
+The owner, after a review of the strategy: "start on making a small change cheap". Profiles of
+whole routes (`--features profile`), the unchanged build `2fd462b` beside each change, every
+change held to giving the same `routed.kicad_pcb` byte for byte (`bench/tier.py` now says so
+for two builds). Lab: `patches/speed-2026-12-03/` (profiles, tools, the runs' commands).
+
+**Where the time was** (easy2350, one whole route, 596 CPU-seconds):
+
+- 26% in one question asked of the checker over and over: is this via inside a rule area?
+  Each of the board's ten area rules measured each via against the area's whole outline.
+- 34% making each layer's map again, 25,052 times in the run: every via put in or taken out
+  has every layer triangulated from nothing and every strand read into the new triangles.
+- 11% in the kernel, handing out and taking back memory: a copy of a plan copied every
+  layer's map, and a plan is copied for every way tried.
+- 36% in the drawing's search (`wire::chain::chain`), 20% in the plan's (`plan::ways::find`).
+
+**What was done** (3d4595b, fe4e1dd, 57f01cd; each described in its commit): boxes compared
+before outlines; copies of a sheet share the map; a map starts from a kept copy of the
+triangulation as it stands before the first via, and adds the vias; the board's obstacles are
+read once for a planning call, not once for a map; each gap's leaning sides worked out when
+first asked for; a strand pulled tight is remembered by all it turns on; spots near vias found
+by a grid; the drawing's search asks only the lines a piece can meet.
+
+**Measured, the same boards byte for byte:**
+
+| | before (2fd462b) | after (57f01cd) |
+|---|---|---|
+| easy2350, whole route, the two at the same moment on one machine | 569 CPU-seconds | 305 |
+| p2-132-usb6, whole route, order 0, vias filled, the two side by side on sequoia-server | 10,314 CPU-seconds, 2,152 s, 3.3 GB | 7,379 CPU-seconds, 1,727 s, 3.4 GB |
+| p2-132-usb6, first plan and drawing alone on a quiet machine | 137 CPU-seconds | 91 |
+| the wide set as far as run when this was written (226 boards both finished) | 3,691 s | 2,541 s; 226 of 226 the same bytes |
+
+The old mode gives the same boards as before on its twelve check boards.
+
+**Where p2's time is now** (profile of the build after, a whole route): 53% in the drawing's
+search, 27% in the plan's search (11% of it asking whether a via may stand at a spot,
+`Sheet::via_clear`), 16% making maps again (it was the largest part). So on p2 the planner's
+small change is no longer the first cost: the drawing is.
+
+**Tried and taken back out:** setting aside the walls, corners and fronts a trial piece's line
+never comes near before measuring it against the rest (`Course::reach`): the same bytes and
+no gain on easy2350 or on p2's first drawing. The time is not there.
+
+**What the drawing's search does** (counted, easy2350, one whole route): 24,381 searches asked
+for, 5,377 made (the rest known by their course), 79.8 million pieces tried. Of those pieces:
+15% before a search's first chain, 10% between its first and its last better one, **46% after
+it has the chain it gives back**, to find that none is cheaper, and 28% in the 622 searches
+that find none. 862 searches run into the limit of 60,000 pieces.
+
+**Under trial, not on main** (`chain-bound.diff` in the lab): once a chain is found, the
+search goes by a better figure for the least that is still to pay: by way of each gap still
+to be crossed, and a bend more unless the line runs through the far end. Pieces tried:
+easy2350 79.8 to 38.4 million, p2's first drawing 7.7 to 3.7 million; searches at the limit
+862 to 346. For one course it gives the same chain wherever the old search ran to its end and
+a cheaper or equal one where it ran into the limit, so boards differ and it is judged like
+any change: the wide set, the build before beside the build after, and our boards in five
+orders.
+
+**Not done, and what they would take:**
+
+- A map changed in place when a via goes in or out, instead of made again from the kept
+  base: 16% of p2 at most now.
+- The plan's vias checked together after every via (`plan::stand`, a copy of the board and
+  every via asked of the checker) and before a search (`ways::together`): only the new via
+  and those near it need asking, if the checker is shown to judge a via by what is near it.
+- The searches that find no chain (28% of the drawing's pieces): each runs to the limit or
+  to the end of what it can reach.
