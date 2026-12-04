@@ -32,8 +32,13 @@ because that is where a wrong belief costs most.
 - **Designer-clean**: a board whose designer's finished version passes KiCad's DRC as it stands:
   nothing unconnected and no error at all. Only on these is an open connection plainly the
   router's fault. (Not the looser thing the bench once counted under this name: no error *added*
-  to the stripped board's own.)
+  to the stripped board's own.) Errors that no copper can cause or mend are a board's own and
+  are not counted, on the designer's board or on ours: parts' courtyards that overlap or are
+  malformed, a footprint of the wrong kind, text on the outline (owner, 2026-12-03).
 - **The test set**: the designer-clean boards of the corpus (`bench/tier.py clean`).
+- **The wide set**: every board of the corpus whose designer left nothing unconnected, whatever
+  errors the designer's copper has (`bench/tier.py wide`). It is for setting one build beside
+  another on the same board, and for nothing else.
 - **A converted failure**: a board, connection or error that a change moved from failing to
   passing.
 
@@ -151,9 +156,18 @@ A change whose gain cannot be told apart from these is not committed.
   close them; they may still be routed to see that nothing breaks. The boards a change is
   judged on are easy2350, pendant p1-66, the earring and p2-132-usb6, and the board the owner
   has asked to be driven to closure is p2-132-usb6.
+  **Amended 2026-12-03 (owner):** "we have a corpus of like 1000 boards ... if we need more
+  signal, we should include more boards", and "yes to both" to these two. The test set takes
+  in the boards whose designer's only errors are ones no copper can cause (section 2): 243
+  boards for 199. And a change that alters how every board is planned or drawn, so that no
+  board comes out as it did, is also run on the wide set, the build before beside the build
+  after: what KiCad leaves unconnected on each board, on how many boards fewer and on how many
+  more, new errors, and time. A designer's own broken rules weigh on both builds alike there.
 - **C5. A board that fails DRC as its designer finished it is not tested on.** It proves nothing
   about a router, and its odd cases (pads closer than the rules, mask openings that meet, pads
-  the designer left short of spokes) are not worked on.
+  the designer left short of spokes) are not worked on. In the wide set such a board is only
+  ever set beside itself: it is never counted as passing or failing, a connection left open on
+  it is no reason to look for a cause, and no rule is relaxed for it.
 
 ---
 

@@ -49,8 +49,11 @@ a board project (`template/CLAUDE.md` is the board-repo version).
   a measure, rings are not pursued on our dense round boards, and p2-132-usb6 is the board to
   drive to closure: owner, 2026-11-30),
   with `bench/tier.py clean` as the guard that nothing got worse (the boards whose designer's
-  own finished board passes KiCad's DRC: the owner's test set since 2026-11-22, and no design
-  rule is relaxed to get a board through), and after a run rebuild the gallery the owner
+  own finished board passes KiCad's DRC, errors no copper can cause aside: the owner's test set
+  since 2026-11-22, and no design rule is relaxed to get a board through), a change that
+  alters every board's copper also set beside the build before it on `bench/tier.py wide`
+  (every corpus board its designer left nothing unconnected on, for build beside build only:
+  owner, 2026-12-03), and after a run rebuild the gallery the owner
   reviews (`bench/gallery.py`, pages in the lab). A run gives the
   same board byte for byte every time it is asked the same thing: `bench/again.py SET` routes
   each board several times and names any that differ.

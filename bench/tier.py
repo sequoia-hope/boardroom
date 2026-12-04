@@ -9,7 +9,14 @@ SET is `clean`, the test set (owner, 2026-11-22): every board of the corpus whos
 finished board passes KiCad's DRC as it stands, with nothing unconnected and no violation KiCad
 calls an error (its warnings, silkscreen and library notes mostly, aside), stripped
 (LAB/pcbench/truth/ID/bare.kicad_pcb). A board its own designer could not get through DRC proves
-nothing about a router and is not worth the time. Or SET is a tier of pcbench_tiers.json (smoke,
+nothing about a router and is not worth the time. Errors no copper can cause or mend (NOT_COPPER:
+parts' courtyards, a footprint's kind, text on the outline) are a board's own and are counted
+neither against its designer nor against a routed board (owner, 2026-12-03: "yes to both").
+Or SET is `wide` (owner, the same day): every board of the corpus whose designer left nothing
+unconnected, the test set among them, whatever errors the designer's copper has. It is for one
+build beside another only: what each leaves unconnected on the same board, where a designer's
+own broken rules weigh on both alike. Its boards are never counted as passing or failing, and
+no rule is worked on for them. Or SET is a tier of pcbench_tiers.json (smoke,
 focus, guard, gate: boards sorted by how the old router fared on them, most of which fail DRC as
 designed), or `look` or `ours` (prototype.py's boards). Each --bin is
 a build to run, named by its tag; with none it is `head`, the release build
@@ -63,21 +70,43 @@ LAB = paths.lab()
 MEMORY = "8G"
 
 
-def designer_passes(d):
-    """Whether KiCad's DRC passes the designer's own board in truth directory `d` as it stands:
-    nothing unconnected and no violation it calls an error. The stripped board must be there
-    and judged too."""
+# KiCad's errors that no track or via can cause or mend: where the parts stand, what a footprint
+# is, text on the outline. A board with only these as its designer finished it is in the test
+# set, and they are not counted on a routed board either (owner, 2026-12-03).
+NOT_COPPER = {"courtyards_overlap", "malformed_courtyard", "footprint_type_mismatch", "text_on_edge_cuts"}
+
+
+def designer_left(d):
+    """What KiCad's DRC says of the designer's own board in truth directory `d`: (how many
+    unconnected, the kinds of its errors that copper can cause), or None where the designer's
+    board or the stripped one is not there and judged."""
     report, bare = d / "designer.drc.json", d / "bare.json"
     if not (report.exists() and bare.exists() and (d / "bare.kicad_pcb").exists()) or "error" in json.loads(bare.read_text()):
-        return False
+        return None
     r = json.loads(report.read_text())
-    return not r.get("unconnected_items") and not any(v.get("severity") == "error" for v in r.get("violations", []))
+    return len(r.get("unconnected_items") or []), {v["type"] for v in r.get("violations", []) if v.get("severity") == "error"} - NOT_COPPER
+
+
+def designer_passes(d):
+    """Whether KiCad's DRC passes the designer's own board in truth directory `d` as it stands:
+    nothing unconnected and no error that copper can cause. The stripped board must be there
+    and judged too."""
+    return designer_left(d) == (0, set())
+
+
+def designer_joins(d):
+    """Whether the designer's own board in truth directory `d` has nothing unconnected, whatever
+    its errors: a board of `wide`."""
+    left = designer_left(d)
+    return left is not None and left[0] == 0
 
 
 def boards(name, only):
     """(id, board file) of a set, in the order they are run."""
     if name == "clean":
         found = [(d.name, d / "bare.kicad_pcb") for d in sorted((LAB / "pcbench" / "truth").iterdir()) if designer_passes(d)]
+    elif name == "wide":
+        found = [(d.name, d / "bare.kicad_pcb") for d in sorted((LAB / "pcbench" / "truth").iterdir()) if designer_joins(d)]
     elif name == "look":
         found = [(bid, LAB / board) for bid, _, board in prototype.BOARDS]
     elif name == "ours":
@@ -156,10 +185,37 @@ def kicad_whole(row):
     return row.get("kicad_open") == 0 and not row.get("kicad_new")
 
 
+def copper_errors(row):
+    """How many errors KiCad finds on the routed board that copper can cause, the stripped
+    board's own included; None where it was not asked."""
+    if "kicad_errors" not in row:
+        return None
+    return sum(n for t, n in row["kicad_errors"].items() if t not in NOT_COPPER)
+
+
 def kicad_passes(row):
-    """KiCad's DRC passes the routed board outright: nothing unconnected and no error on it at
-    all, the stripped board's own included."""
-    return row.get("kicad_open") == 0 and row.get("kicad_errors") == {}
+    """KiCad's DRC passes the routed board outright: nothing unconnected and no error on it
+    that copper can cause, the stripped board's own included."""
+    return row.get("kicad_open") == 0 and copper_errors(row) == 0
+
+
+def beside(first, second, mine, theirs):
+    """Two builds on the same boards, by what KiCad (or, unjudged, our count) leaves unconnected
+    on each: the measure on `wide`, where no board is counted as passing."""
+    count = lambda r: r.get("kicad_open", r.get("open"))
+    both = [b for b in mine if b in theirs and count(mine[b]) is not None and count(theirs[b]) is not None]
+    fewer = [b for b in both if count(theirs[b]) < count(mine[b])]
+    more = [b for b in both if count(theirs[b]) > count(mine[b])]
+    new = lambda r: sum(r.get("kicad_new", {}).values())
+    ended = lambda rows: {b for b, r in rows.items() if "open" in r}
+    text = (f"{second} beside {first} on the {len(both)} boards both finished: {sum(count(theirs[b]) for b in both)} unconnected against {sum(count(mine[b]) for b in both)}; "
+            f"fewer on {len(fewer)} boards, more on {len(more)}, the same on {len(both) - len(fewer) - len(more)}; "
+            f"new errors {sum(new(theirs[b]) for b in both)} against {sum(new(mine[b]) for b in both)}; "
+            f"{sum(theirs[b]['seconds'] for b in both):.0f} s against {sum(mine[b]['seconds'] for b in both):.0f} s")
+    only_first, only_second = ended(mine) - ended(theirs), ended(theirs) - ended(mine)
+    if only_first or only_second:
+        text += f"; finished by {first} alone {len(only_first)}, by {second} alone {len(only_second)}"
+    return text
 
 
 def line(tag, rows, of):
@@ -171,7 +227,7 @@ def line(tag, rows, of):
         new = sum(sum(r["kicad_new"].values()) for r in judged)
         text += f"; KiCad: {sum(map(kicad_whole, judged))} whole, {sum(r['kicad_open'] for r in judged)} unconnected, {new} new errors"
         if all("kicad_errors" in r for r in judged):
-            text += f", {sum(map(kicad_passes, judged))} pass DRC outright ({sum(sum(r['kicad_errors'].values()) for r in judged)} errors in all)"
+            text += f", {sum(map(kicad_passes, judged))} pass DRC outright ({sum(copper_errors(r) for r in judged)} errors in all)"
         if len(judged) < len(done):
             text += f" ({len(done) - len(judged)} it could not judge)"
     stopped = sum("stopped" in r for r in rows.values())
@@ -220,7 +276,7 @@ def told(row):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("set", help="a tier (smoke, focus, guard, gate), or look, or ours")
+    ap.add_argument("set", help="clean (the test set), wide (one build beside another only), a tier (smoke, focus, guard, gate), or look, or ours")
     ap.add_argument("--bin", action="append", default=[], metavar="TAG=PATH", help="a build to run; several are run side by side")
     ap.add_argument("--run", help="the run's name under LAB/tier/ (default: the set and today's date)")
     ap.add_argument("--cap", type=int, default=400, help="seconds a board may take")
@@ -277,8 +333,9 @@ def main():
             print(f"{tag:12} {bid[:44]:44} {told(row)}", file=sys.stderr, flush=True)
 
     ids = [bid for bid, _ in todo]
-    fair = [] if a.set == "clean" else [bid for bid, board in todo if clean(board)]
+    fair = [] if a.set in ("clean", "wide") else [bid for bid, board in todo if clean(board)]
     print(f"{a.set}: {len(ids)} boards" + (", each passing KiCad's DRC as its designer routed it" if a.set == "clean" else "")
+          + (", each with nothing unconnected as its designer routed it, whatever its errors: for one build beside another only" if a.set == "wide" else "")
           + (f", {len(fair)} of them routed by their designer with nothing open and no error added to the stripped board's" if fair else "")
           + (", first plan and drawing only (WIRE_FIRST)" if first else "") + f"; {out}")
     for tag in builds:
@@ -292,6 +349,9 @@ def main():
         if a.against:
             against(a.against, tag, mine, ids)
     tags = list(builds)
+    for first, second in zip(tags, tags[1:]):
+        of = lambda tag: {bid: rows[tag][bid] for bid in ids if bid in rows.get(tag, {})}
+        print(beside(first, second, of(first), of(second)))
     key = lambda r: (r.get("open"), r.get("faults"), r.get("kicad_open"), r.get("kicad_new"), r.get("kicad_errors"), "stopped" in r, "failed" in r)
     for bid in ids:
         have = [rows.get(tag, {}).get(bid) for tag in tags]
