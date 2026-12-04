@@ -36,6 +36,9 @@ Writes LAB/tier/NAME/TAG/ID/ (the router's files and KiCad's reports) and
 LAB/tier/NAME/results.json; a board already there is not run again without --again, so a run
 cut short is taken up where it stopped, and a second build can be added to a finished run.
 
+For two builds it says on how many boards the routed board is the same file byte for byte, and
+names those where it is not: what a change meant to alter no board (a speed-up) is held to.
+
 Prints, for each build: boards whole and connections open by our count and by KiCad's (whole
 there: nothing unconnected and no error the routed copper adds), how many boards pass KiCad's
 DRC outright (nothing unconnected and no error at all on the routed board: the measure on
@@ -54,6 +57,7 @@ import argparse
 import collections
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -175,6 +179,14 @@ def route(binary, board, out, cap, env, judge, more=()):
                 kinds = collections.Counter(v["type"] for v in json.loads(report.read_text()).get("violations", []) if v.get("severity") == "error")
                 row["kicad_errors"] = dict(sorted(kinds.items()))
     return row
+
+
+def same_bytes(out, first, second, ids):
+    """The boards two builds both finished, and those of them whose routed boards are not the
+    same file byte for byte: what a change that is to alter no board is held to."""
+    both = [b for b in ids if all((out / tag / b / "routed.kicad_pcb").exists() for tag in (first, second))]
+    sha = lambda tag, b: hashlib.sha256((out / tag / b / "routed.kicad_pcb").read_bytes()).digest()
+    return both, [b for b in both if sha(first, b) != sha(second, b)]
 
 
 def whole(row):
@@ -352,6 +364,8 @@ def main():
     for first, second in zip(tags, tags[1:]):
         of = lambda tag: {bid: rows[tag][bid] for bid in ids if bid in rows.get(tag, {})}
         print(beside(first, second, of(first), of(second)))
+        both, differ = same_bytes(out, first, second, ids)
+        print(f"{second} beside {first}: the same board byte for byte on {len(both) - len(differ)} of the {len(both)} both finished" + ("; not on " + ", ".join(differ[:20]) + (" ..." if len(differ) > 20 else "") if differ else ""))
     key = lambda r: (r.get("open"), r.get("faults"), r.get("kicad_open"), r.get("kicad_new"), r.get("kicad_errors"), "stopped" in r, "failed" in r)
     for bid in ids:
         have = [rows.get(tag, {}).get(bid) for tag in tags]
