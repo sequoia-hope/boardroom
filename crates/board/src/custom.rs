@@ -493,11 +493,21 @@ impl Thing<'_> {
             Thing::New { area: Area::Unknown, .. } => Value::Unknown,
             Thing::New { area: Area::Outside, .. } => Value::Bool(false),
             Thing::New { area: Area::In(k), .. } => Value::Bool(board.areas.get(*k).is_some_and(|(n, ..)| n == name)),
-            Thing::Item(_, _, it) => Value::Bool(board.areas.iter().any(|(n, shape, layers)| {
-                n == name
-                    && (layers & it.layers != 0 || it.layers == 0)
-                    && if function == "enclosedbyarea" { crate::check::within(shape, &it.shape, 0) } else { it.shape.gap(shape) == 0.0 }
-            })),
+            Thing::Item(_, _, it) => {
+                // The item's box against each area's first: copper whose box is clear of an
+                // area's neither touches the area nor lies in it, and an area's outline has
+                // hundreds of sides to be measured against otherwise. (A quarter of a whole
+                // route of easy2350 went on those measurements, 2026-12-03: the planner asks
+                // the checker of a via at every spot it comes by, and each of the board's ten
+                // area rules of every one.)
+                let reach = it.shape.bbox();
+                Value::Bool(board.areas.iter().enumerate().any(|(k, (n, shape, layers))| {
+                    n == name
+                        && (layers & it.layers != 0 || it.layers == 0)
+                        && board.area_boxes.get(k).copied().unwrap_or_else(|| shape.bbox()).overlaps(reach)
+                        && if function == "enclosedbyarea" { crate::check::within(shape, &it.shape, 0) } else { it.shape.gap(shape) == 0.0 }
+                }))
+            }
             _ => Value::Unknown,
         }
     }

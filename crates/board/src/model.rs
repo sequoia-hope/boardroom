@@ -455,6 +455,9 @@ pub struct Board {
     /// Every zone and rule area with a name, for the custom rules' `intersectsArea('name')`:
     /// its name, outline and copper layers.
     pub areas: Vec<(String, Shape, u64)>,
+    /// The box round each of [`Board::areas`], kept as they are read: a rule that asks whether
+    /// an item is in an area is asked of every item checked, and most are nowhere near it.
+    pub(crate) area_boxes: Vec<crate::geom::BBox>,
     /// The custom rules (`.kicad_dru`), read; empty without one.
     pub custom: std::sync::Arc<kicad::dru::RuleSet>,
     items: Vec<Option<Item>>,
@@ -637,6 +640,7 @@ impl Board {
             min_clearance_nm,
             limits: Default::default(),
             areas: Vec::new(),
+            area_boxes: Vec::new(),
             custom: std::sync::Arc::new(custom),
             items: Vec::new(),
             shape_bboxes: Vec::new(),
@@ -841,7 +845,9 @@ impl Board {
             });
         }
         for zone in copper.zones.iter().filter(|z| !z.name.is_empty() && z.outline.len() >= 3) {
-            board.areas.push((zone.name.clone(), Shape::Polygon(zone.outline.iter().copied().map(Point::from_m).collect()), mask(&zone.layers)));
+            let outline = Shape::Polygon(zone.outline.iter().copied().map(Point::from_m).collect());
+            board.area_boxes.push(outline.bbox());
+            board.areas.push((zone.name.clone(), outline, mask(&zone.layers)));
         }
         struct ZoneArea {
             priority: u32,

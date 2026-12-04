@@ -98,6 +98,12 @@ fn a_disallow_rule_by_area_forbids_only_inside_it() {
     assert_eq!(keepouts(&b, through), 1);
     assert_eq!(keepouts(&b, beside), 0);
     assert_eq!(keepouts(&b, own), 0, "the rule spares net A");
+    // Copper whose edge only touches the area's side is in it, and a tenth of a micron clear
+    // of it is not: the boxes round the two are compared first, and say the same.
+    let touching = track(&mut b, 2, 1, 15.1);
+    let clear = track(&mut b, 2, 1, 15.1001);
+    assert_eq!(keepouts(&b, touching), 1);
+    assert_eq!(keepouts(&b, clear), 0);
 }
 
 #[test]
