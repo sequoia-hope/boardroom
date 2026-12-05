@@ -1954,7 +1954,19 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, squeezed: bool, stop: &Atom
     if stopped() {
         return None;
     }
-    plan::add(board, &mut plan, wants);
+    // On a board made with its vias filled: a link between neighbouring pads that needed a
+    // via is given a hole in each pad, and the board is planned again from the start with
+    // those holes there.
+    let begun = board.filled_vias.then(|| plan.clone());
+    plan::add(board, &mut plan, wants.clone());
+    if let Some(mut again) = begun {
+        let pads = plan::served_by_holes(board, &plan);
+        if !stopped() && !pads.is_empty() && plan::holes_before(board, &mut again, pads) > 0 {
+            said("planned, and holes put in the pads of links that took vias", &plan, None);
+            plan::add(board, &mut again, wants);
+            plan = again;
+        }
+    }
     said("planned", &plan, None);
     holed(board, &mut plan, &said, stop);
     // WIRE_FIRST: the first plan and its drawing, with nothing laid again and no pours: what

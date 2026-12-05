@@ -258,3 +258,68 @@ fn a_pad_the_pours_leave_open_with_no_way_is_given_a_hole() {
     assert_eq!(wire::open(&board, &plan, &drawing), 0, "{:?} {:?}", plan.left, drawing.undrawn);
     assert_eq!(plan.vias.iter().filter(|v| within(&board, "P11", v.at)).count(), 1, "{:?}", plan.vias);
 }
+
+/// A soldered pad 2 mm across, and a bar of copper with no net 0.5 mm wide from the top of
+/// the board to the bottom: no track passes its ends.
+fn soldered(reference: &str, x: f64, n: usize, net: &str) -> String {
+    pad_on(reference, x, 10.0, n, net, "\"F.Cu\" \"F.Paste\" \"F.Mask\"")
+}
+fn bar(x: f64) -> String {
+    format!("(footprint \"P\" (layer \"F.Cu\") (at {x} 10) (property \"Reference\" \"BAR\") (pad \"1\" smd rect (at 0 0) (size 0.5 19.4) (layers \"F.Cu\" \"F.Mask\") (net 0 \"\")))")
+}
+
+/// Two soldered pads of one net 4 mm apart with a bar across the front between them: their
+/// link has to go by the back. Where the vias are not filled its vias stand beside the pads.
+/// Where they are, each pad is given a hole and the link goes from hole to hole: a link
+/// between neighbours that needs a via has it in its pads (the row lines of the owner's
+/// parallelogram board, which cross its column lines at every LED: 57 connections open over
+/// ten orders with the vias beside the pads, 5 with them in the pads, 2026-12-05).
+#[test]
+fn a_link_between_neighbours_that_needs_a_via_has_it_in_its_pads_where_the_vias_are_filled() {
+    let parts = [soldered("L", 8.0, 1, "A"), bar(10.0), soldered("R", 12.0, 1, "A")];
+    let mut board = board(20.0, &parts);
+    let (plan, drawing) = wire::route(&board);
+    assert_eq!(wire::open(&board, &plan, &drawing), 0);
+    assert_eq!(plan.vias.len(), 2, "{:?}", plan.vias);
+    assert!(!plan.vias.iter().any(|v| within(&board, "L", v.at) || within(&board, "R", v.at)), "{:?}", plan.vias);
+    board.filled_vias = true;
+    let (plan, drawing) = wire::route(&board);
+    assert_eq!(wire::open(&board, &plan, &drawing), 0);
+    assert_eq!(wire::amiss(&board, &plan, &drawing), (0, 0));
+    assert_eq!(plan.vias.len(), 2, "{:?}", plan.vias);
+    assert_eq!(plan.vias.iter().filter(|v| within(&board, "L", v.at)).count(), 1, "{:?}", plan.vias);
+    assert_eq!(plan.vias.iter().filter(|v| within(&board, "R", v.at)).count(), 1, "{:?}", plan.vias);
+}
+
+/// The same with the pads 12 mm apart: no link between neighbours, and its vias stand beside
+/// the pads though the board's vias are filled.
+#[test]
+fn a_long_connection_that_needs_a_via_has_it_beside_its_pads() {
+    let parts = [soldered("L", 4.0, 1, "A"), bar(10.0), soldered("R", 16.0, 1, "A")];
+    let mut board = board(20.0, &parts);
+    board.filled_vias = true;
+    let (plan, drawing) = wire::route(&board);
+    assert_eq!(wire::open(&board, &plan, &drawing), 0);
+    assert_eq!(plan.vias.len(), 2, "{:?}", plan.vias);
+    assert!(!plan.vias.iter().any(|v| within(&board, "L", v.at) || within(&board, "R", v.at)), "{:?}", plan.vias);
+}
+
+/// A hole asked for before the board is planned is not put where it would stand in the way
+/// out of another net's pin: the pin would be left with none (the first driver's pin 3 of the
+/// parallelogram board, on the back under an LED's pad on the front: open in eight orders of
+/// ten with a hole in that pad).
+#[test]
+fn no_hole_is_put_in_the_way_out_of_another_nets_pin() {
+    let parts = [soldered("L", 8.0, 1, "A"), soldered("R", 12.0, 1, "A")];
+    let mut board = board(20.0, &parts);
+    board.filled_vias = true;
+    let pad = |reference: &str| board.items().find(|(_, i)| matches!(i.kind, Kind::Pad { footprint, .. } if board.footprints[footprint].reference == reference)).map(|(id, _)| id).unwrap();
+    let mut plan = plan::start(&board);
+    assert_eq!(plan::holes_before(&board, &mut plan, vec![pad("L"), pad("R")]), 2);
+    // A pin of net B whose way out runs under the left pad.
+    let mut spots = plan::via_spots(&board, false);
+    spots.ways_out.push(([8.0, 8.0], [8.0, 12.0], 2));
+    let mut plan = plan::start_from(&board, spots);
+    assert_eq!(plan::holes_before(&board, &mut plan, vec![pad("L"), pad("R")]), 1);
+    assert!(plan.sheets[0].space.spots.holes.iter().all(|h| h.0 == pad("R")));
+}

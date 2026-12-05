@@ -1294,6 +1294,60 @@ pub fn hole(board: &Board, plan: &mut Plan) -> bool {
     any
 }
 
+/// How far apart at most the pads of a connection are that is given holes for having needed
+/// a via ([`served_by_holes`]), mm: a link between neighbours. A longer connection's via
+/// stands beside its pad, as a designer has it.
+const HOLE_NEAR: f64 = 5.0;
+
+/// The pads a hole would serve, on a board made with its vias filled and capped: those at
+/// the ends of each connection between pads no more than [`HOLE_NEAR`] apart that the plan
+/// gave a way with a via, or no way, and that can hold a hole. Such a link has to leave its
+/// layer because others' lines lie across it (a row line of an LED matrix across the column
+/// lines, at every LED), and its vias beside the pads stand in those lines' way and in each
+/// other's: the old router's board of the owner's parallelogram has a via in or at 98 of the
+/// 132 pads its row lines leave from, ours had one beside 61 and left 57 connections open
+/// over ten orders, with a hole in each such pad from the start 5 (2026-12-05).
+pub fn served_by_holes(board: &Board, plan: &Plan) -> Vec<ItemId> {
+    if !board.filled_vias {
+        return Vec::new();
+    }
+    let mut pads: Vec<ItemId> = (0..plan.wants.len())
+        .filter(|&c| !plan.wants[c].stub && plan.wants[c].apart <= HOLE_NEAR && (!sites_of(&plan.sheets, c).is_empty() || plan.left.iter().any(|l| l.connection == c)))
+        .flat_map(|c| [plan.wants[c].from, plan.wants[c].to])
+        .filter(|&pad| holds_a_hole(board, pad))
+        .collect();
+    pads.sort();
+    pads.dedup();
+    pads
+}
+
+/// Gives a hole to each of `pads` that can hold one, before the board's connections are
+/// planned: how many were given. None is put where it would shut another net's pin in
+/// ([`Spots::shuts`]), nor where a strand that is laid already, the stub of a pin fanned out,
+/// is in its way: that stub would be lifted for good, and its pin left with no way (the
+/// first driver's pin 3 of the parallelogram, under an LED's pad, in eight orders of ten).
+pub fn holes_before(board: &Board, plan: &mut Plan, mut pads: Vec<ItemId>) -> usize {
+    pads.retain(|&pad| holds_a_hole(board, pad));
+    pads.sort();
+    pads.dedup();
+    let Some(first) = plan.sheets.first() else { return 0 };
+    let spots = first.space.spots.clone();
+    let mut found = holes(board, &pads, &first.space.vias());
+    found.retain(|h| !spots.shuts(h.1, h.2));
+    for sheet in &plan.sheets {
+        if let Some(traces) = carry::traces(board, sheet, &Some) {
+            found.retain(|h| !traces.iter().any(|t| t.pts.windows(2).any(|s| space::point_segment(h.1, s[0], s[1]) < spots.apart)));
+        }
+    }
+    if found.is_empty() {
+        return 0;
+    }
+    if holed(board, plan, &pads, &found) {
+        return found.len();
+    }
+    found.iter().filter(|h| holed(board, plan, &[h.0], std::slice::from_ref(*h))).count()
+}
+
 /// How many times the strands a hole's pad leaves too little room are lifted and the holes
 /// tried again ([`holed`]).
 const HOLE_LIFTS: usize = 4;

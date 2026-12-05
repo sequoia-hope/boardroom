@@ -55,6 +55,11 @@ const TURN: f64 = 0.75;
 /// three vias. A hole is where solder goes, and a designer drills one only where the pad has no
 /// other way; with this a via beside the pad is taken wherever one will do.
 pub const HOLE: f64 = 24.0;
+/// What it costs on a board made with its vias filled and capped ([`Board::filled_vias`]),
+/// mm: there a hole takes no solder, and a pad that is given one is to use it before a via
+/// beside it (the old router's parallelogram board, 2026-12-05: a via in or at 98 of the 132
+/// pads its LEDs' row lines leave from).
+pub const HOLE_FILLED: f64 = 2.0;
 /// In a key's last place: the crossing is the last, onto the end.
 const GOAL: usize = usize::MAX;
 /// In a key's second place: the key is a via.
@@ -222,7 +227,8 @@ pub fn find(board: &Board, sheets: &[Sheet], terms: &Terms, net: u32, width: f64
     // The least there is still to go from a place: to the nearest of its ends.
     let left = |p: P| goals.iter().map(|g| dist(p, g.1)).fold(f64::MAX, f64::min).min(if goals.is_empty() { 0.0 } else { f64::MAX });
     let spots = sheets.first()?.space.spots.clone();
-    let holed = |e: End| if matches!(e, End::Site(k) if k < spots.holes.len()) { HOLE } else { 0.0 };
+    let hole = if board.filled_vias { HOLE_FILLED } else { HOLE };
+    let holed = |e: End| if matches!(e, End::Site(k) if k < spots.holes.len()) { hole } else { 0.0 };
     let mut best: Map<Key, Seen> = Map::default();
     let mut heap = BinaryHeap::new();
     let mut stands: Map<usize, Option<Vec<(usize, Region)>>> = Map::default();
