@@ -236,6 +236,31 @@ beside a strand, and a strand can count as changed because a neighbour pushed it
 One round looked at on the board (In2.Cu's right-hand column, lab `broke-col.png`): eight
 wires down the column before, four after, three of the others undrawn against a via.
 
+**Mending tried, and where the open ones are** (2026-12-04; lab `patches/repair-2026-12-04/`
+and `patches/long-2026-12-04/`, page `planned/repair-2026-12-04/`; nothing of it on main).
+The step this section pointed to, a change kept only where the wires beside it still draw,
+was tried first in its slow form: one stuck connection laid again, the whole board drawn,
+the change kept only if fewer are open. On p2's orders 1, 3 and 5 it ends at 7, 9 and 10
+open against 6, 10 and 10, at 1.8 times the time; of 3,984 single changes 13% left fewer
+open and 53% more. It is not built. Tried and dropped beside it: slack at the corners of a
+drawn wire, a stuck strand laid again alone with its vias kept, a margin at vias in the
+plan, the pours' connections planned before the signals (52 open over five orders against
+22), connections over 10 or 20 mm apart planned first (a first drawing leaves 178 and 210
+undrawn over four orders against 140), the longest strand drawn first (135). The old router
+as a closer takes main's nine open routes from 57 open to 40 and finishes none.
+
+What main leaves open on p2 over ten orders (57 connections) is long wire: the undrawn
+strands are 29 mm long at the median where the drawn ones are 2.9 mm, 42 of the 57 are the
+second LED driver's lines, and a strand over 30 mm on one layer is undrawn in 60% of first
+drawings (under 5 mm: 0.8%), so before anything is laid again. The limit of the drawing's
+search (`chain`, 60,000 pieces) cuts short one failing search in six that had a chain;
+nothing more is found from three times the limit to thirty. Three times the limit only
+while no chain is held (lab `tried-none.diff`, with its test) costs no more time and over
+ten orders leaves p2 34 open against 57, KiCad agreeing, and the wide set level (1,478
+unconnected against 1,481). It is held back all the same: p2 is whole in one order of ten
+either way, pendant-p1-66 has 19 unconnected against 13 and is whole in no order where main
+is whole in two, and in the unshaken order p2 and the pendant both lose their whole board.
+
 **Step 1.2 counted before building it (2026-12-04).** Would keeping a wire whose strand is
 as it was the round before give "most of p2's time back", as section 3 expected? No. Every
 strand drawn was put in a class by what the same attempt had drawn before on its layer, and
