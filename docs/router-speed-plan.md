@@ -261,6 +261,56 @@ unconnected against 1,481). It is held back all the same: p2 is whole in one ord
 either way, pendant-p1-66 has 19 unconnected against 13 and is whole in no order where main
 is whole in two, and in the unshaken order p2 and the pendant both lose their whole board.
 
+**What the old router's board does that ours did not, and the part of it now built**
+(2026-12-05; lab `patches/learn-2026-12-05/`, pages `planned/learn-2026-12-05/` and
+`planned/links-2026-12-05/`). The old router's finished p2 set beside main's whole board:
+its connections over 5 mm apart run 1.67 times the straight distance and ours 2.34 times,
+with no more vias on them. Two things tried from that and dropped: connections over 10 or 20
+mm apart planned first (above), and a via priced at 6 mm instead of 8 (38 open over ten
+orders against 57, no board whole, 1.58 times the time). What was not seen at first is where
+the vias of the LEDs' row lines stand. Each of the 132 LEDs has three column lines and one
+row line, and the row line must cross the column lines at every LED: the old board has a
+via in or within 1 mm of 98 of the 132 row pads (55 in the pad), main's a via beside 66 and
+none in a pad, and 607 mm of row line on the front against 323 mm. Vias beside the pads and
+row lines on the front stand in the column lines' lanes.
+
+So, where a board's vias are filled and capped (`Board::filled_vias`), `wire::route` now
+plans the board once, marks the pads of each connection no more than 5 mm apart that came
+out with a via or with no way (`plan::served_by_holes`), puts a hole in each of those pads
+that can hold one (`plan::holes_before`: none where it would shut in another net's pin,
+`Spots::shuts`, none where a strand already laid is in its way), and plans again from the
+start with a hole priced at 2 mm (`ways::HOLE_FILLED`) where a via beside the pad is 8. A
+board whose vias are not filled is routed exactly as before. Measured on p2 over ten orders,
+`--filled-vias yes`, KiCad agreeing on every board and finding no errors:
+
+| order | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | all | whole | CPU |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| main, open | 0 | 6 | 4 | 10 | 2 | 10 | 8 | 7 | 7 | 3 | 57 | 1 | 86,824 s |
+| with the change | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 3 | 1 | 0 | 6 | 7 | 43,799 s |
+
+One route alone (order 0, sequoia-server) takes 11 min 49 s against 21 min 2 s, both whole;
+a route draws the whole board about 100 times where main draws it 143 to 179 times. The
+whole board has 4,802 mm of track and 468 vias against main's 5,223 mm and 522, and 97 to
+116 vias in pads that parts are soldered to (main 5, the old board 152). Its long
+connections are no straighter than main's (2.2 times the straight distance, 37 one-layer
+runs over 30 mm against 34), and the six wires still undrawn over the ten orders are 6 to 55
+mm on one layer, three of them the second driver's: the long wires above, not touched by
+this. The same without the 5 mm limit is level (6 open, 6 whole, forty more vias in pads),
+and so is the same without the keep-clear rule (5 open, 6 whole); the rule is kept because
+the first form, the row pads listed by hand, left one driver pin shut in behind an LED's
+hole in eight orders of ten. Beside it: easy2350, pendant-p1-66 and the earring the same bytes; the clean set
+the same bytes on 236 of 236 boards; the wide set the same bytes on 1,134 of 1,135, the
+other one its only board of six layers that ends inside the cap, whole in both.
+
+The eight-layer pendant (pendant-e, vias filled by its layer count, never yet routed inside
+a cap) to its first drawing, `WIRE_FIRST=1`: main plans it in 1,588 s with 86 connections
+with no way, gives those holes one round at a time until 3,216 s (35 with no way), and its
+first drawing leaves 216 wires undrawn, 251 not done in all, at 3,237 s. With the change the
+second plan takes 379 s (28 with no way; 1,240 strands and 605 vias where the first had
+1,625 and 673), the holes after it 230 s (18), and the first drawing leaves 150 undrawn, 168
+not done, at 2,193 s. It has 377 vias in soldered pads against 100. (Main's run was sent an
+interrupt at 3,000 s by my cap; it may have cut its rounds of holes short.)
+
 **Step 1.2 counted before building it (2026-12-04).** Would keeping a wire whose strand is
 as it was the round before give "most of p2's time back", as section 3 expected? No. Every
 strand drawn was put in a class by what the same attempt had drawn before on its layer, and
