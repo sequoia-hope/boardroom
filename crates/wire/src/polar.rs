@@ -245,6 +245,8 @@ pub fn unroll(course: &Course, c: P) -> Option<Unrolled> {
         stub: course.stub,
         least: course.least,
         frame: 0.0,
+        along: Vec::new(),
+        turned: Vec::new(),
         sides: [None, None],
     };
     Some(u)

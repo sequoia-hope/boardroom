@@ -268,6 +268,28 @@ pub fn course(board: &Board, sheet: &Sheet, s: usize) -> Option<Course> {
         let (long, l) = if lp >= lq { (p, lp) } else { (q, lq) };
         (l > 0.0).then(|| ([long[0] / l, long[1] / l], lp >= 1.5 * lq || lq >= 1.5 * lp))
     };
+    // The pads beside its gaps, and at its ends, that are turned from the eight directions,
+    // each with those of its corners the wire passes; pads turned alike together.
+    let mut turned: Vec<chain::Turned> = Vec::new();
+    let mut passed: Vec<(usize, usize)> = corners.keys().chain(holds.keys()).filter_map(|&v| space.vert_of[v].map(|o| (o, v))).collect();
+    passed.sort_unstable();
+    for (o, v) in passed {
+        let pad = &space.obstacles[o];
+        if pad.what != What::Pad || pad.poly.len() != 4 {
+            continue;
+        }
+        let side = sub(pad.poly[1], pad.poly[0]);
+        // Its angle past the nearest of the eight below it.
+        let turn = side[1].atan2(side[0]).rem_euclid(std::f64::consts::FRAC_PI_4);
+        let apart = |a: f64, b: f64| (a - b).abs().min(std::f64::consts::FRAC_PI_4 - (a - b).abs());
+        if apart(turn, 0.0) <= chain::TURNED {
+            continue;
+        }
+        match turned.iter_mut().find(|f| apart(f.turn, turn) < 0.0175) {
+            Some(alike) => alike.corners.push(space.verts[v]),
+            None => turned.push(chain::Turned { turn, corners: vec![space.verts[v]] }),
+        }
+    }
     // An end of the wire that stands in such room has it for its own.
     fronts.retain(|f| [a, b].iter().all(|&p| dot(sub(p, f.at), sub(p, f.at)).sqrt() >= f.r || dot(sub(p, f.at), f.along) < 0.0));
     Some(Course {
@@ -292,6 +314,8 @@ pub fn course(board: &Board, sheet: &Sheet, s: usize) -> Option<Course> {
         stub: [stub(from), stub(to)],
         least: strand.width / 2.0,
         frame: 0.0,
+        along: Vec::new(),
+        turned,
         sides: [sides(from), sides(to)],
     })
 }
@@ -631,7 +655,14 @@ fn one(easel: &Easel, work: &mut Board, wires: &[Wire], tracks: &HashMap<ItemId,
         let in_rings = rolled.is_some();
         let found = match rolled {
             Some(path) => Ok(path),
-            None => memo.chain(&course, bends).or_else(|_| memo.chain(&Course { out: Vec::new(), into: Vec::new(), ..course.clone() }, bends)),
+            None => memo.chain(&course, bends).or_else(|_| memo.chain(&Course { out: Vec::new(), into: Vec::new(), ..course.clone() }, bends)).or_else(|stuck| {
+                // With no path in the eight directions and turned pads beside it: with
+                // pieces along those pads' sides as well.
+                if course.turned.is_empty() {
+                    return Err(stuck);
+                }
+                memo.chain(&Course { out: Vec::new(), into: Vec::new(), along: course.turned.clone(), ..course.clone() }, bends)
+            }),
         };
         if let Some(watched) = watched.as_deref_mut() {
             let places = sheet.places(board);

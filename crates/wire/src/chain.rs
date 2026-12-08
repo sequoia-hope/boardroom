@@ -102,10 +102,26 @@ pub struct Course {
     pub least: f64,
     /// How far the directions are turned from the board's axes, radians.
     pub frame: f64,
+    /// The turned pads a piece may run square or cornerwise to, beside the eight directions
+    /// ([`Course::turned`]). Empty unless the eight alone have found no chain: between the
+    /// pads of a part set at an odd angle a track runs as the pads do, as a person draws it.
+    pub along: Vec<Turned>,
+    /// The four-sided pads beside the wire's gaps, and at its ends, that are turned more than
+    /// [`TURNED`] from the eight directions; pads turned alike together.
+    pub turned: Vec<Turned>,
     /// The pad at each end that has four sides: the way its longer side runs, a unit, and
     /// whether it is long enough to be left along its length. What tells a pad turned to
     /// face the middle of a round board from one square to the board ([`crate::polar`]).
     pub sides: [Option<(P, bool)>; 2],
+}
+
+/// Pads turned alike from the eight directions: how far, radians, less than an eighth of a
+/// turn, and those of their corners the wire passes or ends by. A piece may run in the eight
+/// directions turned so, on a line one of those corners holds or one through an end.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Turned {
+    pub turn: f64,
+    pub corners: Vec<P>,
 }
 
 /// Chains already searched for, each by its course: the search finds the same chain for the
@@ -150,6 +166,13 @@ const NEAR: usize = 3;
 const ALONG: f64 = 1e-5;
 /// The way across the board that bends are counted along: no direction a wire runs in.
 const TILT: P = [1.0, 0.618];
+/// What a piece costs more, as a share of its length, when it runs as a turned pad does and
+/// not in one of the eight directions: as much again, so that a wire is turned only as far as
+/// it must be to pass the pad.
+const ASKEW: f64 = 1.0;
+/// A pad's side counts as turned from the eight directions where it is this far from each of
+/// them, radians (five degrees): less, and a piece in the nearest of the eight passes it as well.
+pub const TURNED: f64 = 0.0873;
 
 /// The least a wire in the eight directions can be from `p` to `q`.
 fn least(p: P, q: P) -> f64 {
@@ -356,10 +379,26 @@ impl PartialOrd for Open {
 /// chain, how many gaps the search got across.
 pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
     const TURNS: usize = 8;
-    let dirs: Vec<P> = (0..TURNS).map(|k| {
+    let mut dirs: Vec<P> = (0..TURNS).map(|k| {
         let t = course.frame + std::f64::consts::TAU * k as f64 / TURNS as f64;
         [t.cos(), t.sin()]
     }).collect();
+    // The eight again, turned as each set of turned pads is.
+    dirs.extend(course.along.iter().flat_map(|f| (0..TURNS).map(|k| {
+        let t = f.turn + std::f64::consts::TAU * k as f64 / TURNS as f64;
+        [t.cos(), t.sin()]
+    })));
+    // The turned pads a direction past the eight is of.
+    let of = |d: usize| d.checked_sub(TURNS).map(|x| &course.along[x / TURNS]);
+    // What a piece may turn into: a direction no more than an eighth of a turn from its own.
+    // Of the eight, the next one each way, first; then the turned ones.
+    let turns: Vec<Vec<usize>> = (0..dirs.len()).map(|d| {
+        let within = |d2: usize| d2 != d && dot(dirs[d], dirs[d2]) >= std::f64::consts::FRAC_1_SQRT_2 - 1e-9 && cross(dirs[d], dirs[d2]).abs() > 1e-6;
+        let eight = if d < TURNS { vec![(d + 1) % TURNS, (d + TURNS - 1) % TURNS] } else { (0..TURNS).filter(|&d2| within(d2)).collect() };
+        eight.into_iter().chain((TURNS..dirs.len()).filter(|&d2| within(d2))).collect()
+    }).collect();
+    // With pieces at other angles the least a wire can be is the straight line.
+    let least = |p: P, q: P| if dirs.len() > TURNS { len(sub(q, p)) } else { least(p, q) };
     // The lines: each a direction, an offset to its left, the stages whose corners hold it
     // (every stage, for a line through an end or held by what the wire was told of since),
     // and whether it lies right beside a wire already drawn.
@@ -394,7 +433,9 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
         for &k in &course.into {
             put(d, dot(left(dir), sub(course.b, scale(dirs[k % TURNS], course.stub[1]))), None, false, &mut lines);
         }
-        for c in course.corners.iter().chain(&course.holds) {
+        // A turned direction is held by the corners of the pads turned so, and no others.
+        let holds = |c: &Corner| of(d).is_none_or(|f| f.corners.contains(&c.at));
+        for c in course.corners.iter().chain(&course.holds).filter(|c| holds(c)) {
             put(d, held(c), None, false, &mut lines);
         }
         // Along each piece of a neighbour, in the piece's own direction or against it.
@@ -405,7 +446,7 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
             }
         }
         for (m, stage) in course.stages.iter().enumerate() {
-            for c in &stage.corners {
+            for c in stage.corners.iter().filter(|c| holds(c)) {
                 put(d, held(c), Some(m), false, &mut lines);
             }
         }
@@ -414,7 +455,7 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
     // The lines of each direction, in the order of their offsets: a piece meets the lines of
     // another direction one after another along itself, so those it meets within its reach
     // are a run of these, found without asking each line of the wire.
-    let mut by_dir: Vec<Vec<(f64, usize)>> = vec![Vec::new(); TURNS];
+    let mut by_dir: Vec<Vec<(f64, usize)>> = vec![Vec::new(); dirs.len()];
     for (k, l) in lines.iter().enumerate() {
         by_dir[l.0].push((l.1, k));
     }
@@ -462,7 +503,7 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
             let t = dot(dir, sub(course.b, at));
 
             let stub = if course.into.is_empty() { -1e-9 } else { course.stub[1] - 1e-9 };
-            let whole = cost + t + if lines[line].4 { 0.0 } else { APART * t };
+            let whole = cost + t + if lines[line].4 { 0.0 } else { APART * t } + if d < TURNS { 0.0 } else { ASKEW * t };
             if t >= stub && t <= far + 1e-9 && stage_at(t) == Some(course.gaps.len()) && done.is_none_or(|d| whole < d.0) {
                 // The first chain to the far end was found by following the plan's line, which
                 // tells what is still to go only roughly. From here the search is for a
@@ -486,8 +527,7 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
         } else {
             course.stub[0] - 1e-9
         };
-        for turn in [1, TURNS - 1] {
-            let d2 = (d + turn) % TURNS;
+        for &d2 in &turns[d] {
             let (dir2, n2) = (dirs[d2], left(dirs[d2]));
             let across = dot(n2, dir);
             // How far along this piece it meets a line of offset `o`: farther for a greater
@@ -521,7 +561,7 @@ pub fn chain(course: &Course, most: u32) -> Result<Path, usize> {
                     continue;
                 }
                 let meet = add(at, scale(dir, t));
-                let apart = if lines[line].4 { 0.0 } else { APART * t };
+                let apart = if lines[line].4 { 0.0 } else { APART * t } + if d < TURNS { 0.0 } else { ASKEW * t };
                 let cost = cost + t + apart + BEND + ALONG * (dot(TILT, meet) - from).max(0.0);
                 let key = (k2, (dot(dir2, meet) * 1e6).round() as i64, stage);
                 if best.get(&key).is_some_and(|&b| b <= cost) {
