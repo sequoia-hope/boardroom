@@ -179,6 +179,50 @@ impl Sheet {
         total
     }
 
+    /// How far from corner `v` the far edge of each of `nets` lies at the least, mm: the
+    /// strands in their order from the corner outwards, each kept from the one before it as
+    /// [`Sheet::stack`] has it, and each kept from the corner by what its own net must keep
+    /// from it ([`Space::keep`]) whatever lies between. A track that ends in a via lies
+    /// between the via and the track beside it, and is narrower than the via: the track
+    /// beside it keeps its distance from the via's copper and hole all the same (round-pendant
+    /// e, 2026-12-08: a strand planned 0.24 mm from the middle of another net's via, past that
+    /// net's own strand, where a track may come no nearer than 0.325).
+    ///
+    /// The distance is given in two parts, to be added: what the strand that is held by the
+    /// corner keeps from it, and what the strands from that one on take. `each` is told every
+    /// strand's place in `nets` and its two parts; the last one's are given back (nothing
+    /// with no strands). Where no strand but the first is held by the corner, the parts are
+    /// the first one's keep and [`Sheet::stack`] of the strands so far, to the bit.
+    fn out_from(&self, board: &Board, v: usize, nets: &[(u32, f64)], mut each: impl FnMut(usize, f64, f64)) -> Option<(f64, f64)> {
+        let (mut base, mut total) = (0.0, 0.0);
+        let mut last: Option<(u32, f64)> = None;
+        for (i, &(n, w)) in nets.iter().enumerate() {
+            match last {
+                Some((l, lw)) if l == n && n != 0 => {
+                    total += (w - lw).max(0.0);
+                    last = Some((n, w.max(lw)));
+                }
+                Some((l, _)) => {
+                    let clear = Self::clear(board, l, n);
+                    let own = self.space.keep(board, v, n);
+                    if own > base + total + clear {
+                        // Held by the corner itself, not by the strand before it.
+                        (base, total) = (own, w);
+                    } else {
+                        total += clear + w;
+                    }
+                    last = Some((n, w));
+                }
+                None => {
+                    (base, total) = (self.space.keep(board, v, n), w);
+                    last = Some((n, w));
+                }
+            }
+            each(i, base, total);
+        }
+        last.map(|_| (base, total))
+    }
+
     pub fn nets_on(&self, edge: usize) -> Vec<(u32, f64)> {
         self.on[edge].iter().map(|&(s, _)| (self.strands[s].net, self.strands[s].width)).collect()
     }
@@ -192,13 +236,15 @@ impl Sheet {
             // From the corner inwards: the corner's keep, then the strands and the gaps between
             // them ([`Sheet::stack`]).
             let others: Vec<(u32, f64)> = others.copied().collect();
-            let Some(&(first, _)) = others.first() else { return self.space.keep(board, corner, me.0) + me.1 / 2.0 };
-            let d = self.space.keep(board, corner, first) + Self::stack(board, &others);
+            let own = self.space.keep(board, corner, me.0);
+            let Some((base, total)) = self.out_from(board, corner, &others, |_, _, _| {}) else { return own + me.1 / 2.0 };
+            let d = base + total;
             match others.last() {
                 // On the last of them, if it is of this one's net: middle on middle, or as
                 // near that as the wider of the two lets it be.
                 Some(&(l, lw)) if l == me.0 && l != 0 => d - lw + lw.max(me.1) / 2.0,
-                Some(&(l, _)) => d + Self::clear(board, l, me.0) + me.1 / 2.0,
+                // Past the last of them, and no nearer the corner than it may itself be.
+                Some(&(l, _)) => (d + Self::clear(board, l, me.0)).max(own) + me.1 / 2.0,
                 None => d,
             }
         };
@@ -261,8 +307,16 @@ impl Sheet {
         if let Some((slot, net, width)) = added {
             nets.insert(slot, (net, width));
         }
-        let (Some(first), Some(last)) = (nets.first(), nets.last()) else { return 0.0 };
-        self.space.keep(board, e.v[0], first.0) + self.space.keep(board, e.v[1], last.0) + Self::stack(board, &nets)
+        self.across(board, e.v, &nets)
+    }
+
+    /// What `nets`, in their order from corner `v[0]` to corner `v[1]`, need between the two,
+    /// edge to edge: each strand its distance from the first corner ([`Sheet::out_from`]) and
+    /// what its own net keeps from the second, the most any of them asks.
+    fn across(&self, board: &Board, v: [usize; 2], nets: &[(u32, f64)]) -> f64 {
+        let mut need: f64 = 0.0;
+        self.out_from(board, v[0], nets, |i, base, total| need = need.max(base + self.space.keep(board, v[1], nets[i].0) + total));
+        need
     }
 
     /// Whether the strands on `edge` have the room they need there, with one more of a net
@@ -274,9 +328,7 @@ impl Sheet {
         if let Some((slot, net, width)) = added {
             nets.insert(slot, (net, width));
         }
-        let (Some(first), Some(last)) = (nets.first(), nets.last()) else { return true };
-        let need = self.space.keep(board, e.v[0], first.0) + self.space.keep(board, e.v[1], last.0) + Self::stack(board, &nets);
-        need <= self.gap_room(edge, &nets) + EPS
+        nets.is_empty() || self.across(board, e.v, &nets) <= self.gap_room(edge, &nets) + EPS
     }
 
     /// The room `edge` has for the strands `nets` across it: for strands all of one net the
@@ -656,11 +708,24 @@ impl Sheet {
             {
                 nets.extend((band..n[corner]).rev().map(|q| of(corner, q)));
             }
-            let (Some(first), Some(last)) = (nets.first(), nets.last()) else { return true };
-            let via = if last.0 == net && net != 0 { 0.0 } else { (board.clearance(last.0, net) as f64 / 1e6).max(self.space.spots.hole) + self.space.spots.radius };
-            let need = self.space.keep(board, tri.v[x], first.0) + Self::stack(board, &nets) + via;
-            need <= self.space.room_to(tri.v[x], p) + EPS
+            self.to_via(board, tri.v[x], &nets, net) <= self.space.room_to(tri.v[x], p) + EPS
         })
+    }
+
+    /// What `nets`, in their order from corner `v` outwards, need between it and the middle of
+    /// a via of `net` beyond them: each strand its distance from the corner
+    /// ([`Sheet::out_from`]) and what its own net keeps from the via, its copper and its hole,
+    /// the most any of them asks. A strand of the via's own net keeps nothing from it, and
+    /// the strand before that one keeps what it must all the same.
+    fn to_via(&self, board: &Board, v: usize, nets: &[(u32, f64)], net: u32) -> f64 {
+        let spots = &self.space.spots;
+        let mut need: f64 = 0.0;
+        self.out_from(board, v, nets, |i, base, total| {
+            let other = nets[i].0;
+            let via = if other == net && net != 0 { 0.0 } else { (board.clearance(other, net) as f64 / 1e6).max(spots.hole) + spots.radius };
+            need = need.max(base + total + via);
+        });
+        need
     }
 
     /// Whether a via of `net` at `p`, in triangle `t`, leaves their room to the strands that
@@ -754,10 +819,8 @@ impl Sheet {
             between.retain(|k| k.2 % 2 == 1);
             between.sort_by(|a, b| b.0.total_cmp(&a.0));
             let nets: Vec<(u32, f64)> = between.iter().map(|k| (self.strands[k.1].net, self.strands[k.1].width)).collect();
-            let (Some(first), Some(last)) = (nets.first(), nets.last()) else { return true };
-            let via = if last.0 == net && net != 0 { 0.0 } else { (board.clearance(last.0, net) as f64 / 1e6).max(self.space.spots.hole) + self.space.spots.radius };
             // A corner the spot cannot see, for a wall between, asks nothing.
-            self.space.keep(board, corner, first.0) + Self::stack(board, &nets) + via <= self.space.room_to(corner, p) + EPS || walls.iter().any(|&(a, b)| cross(x, a, b).is_some())
+            nets.is_empty() || self.to_via(board, corner, &nets, net) <= self.space.room_to(corner, p) + EPS || walls.iter().any(|&(a, b)| cross(x, a, b).is_some())
         })
     }
 
