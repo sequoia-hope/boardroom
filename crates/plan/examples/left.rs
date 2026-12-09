@@ -3,7 +3,11 @@
 //! gaps too narrow for it that shut each pad in. With `LEFT_GAPS` set, also each gap a strand
 //! would leave either pad by: its two corners with what they belong to, its room, what a
 //! strand of the connection's net and width needs there alone, and what the strands already in
-//! it need.
+//! it need. With `LEFT_HOLES` set, the plan `wire::route` starts from on a board made with
+//! its vias filled: planned once, a hole given to each pad of a link between neighbours that
+//! took a via or found no way, and planned again from the start with those holes there.
+//! With `LEFT_GRIDS` set, nothing is planned: the grids of pads the plan finds on the board
+//! (`plan::grids`), each by its pads inside with how deep each lies and how many gaps it has.
 
 use std::path::Path;
 
@@ -18,7 +22,28 @@ fn main() {
         std::process::exit(1)
     });
     plan::strip(&mut board);
-    let plan = plan::plan(&board);
+    if std::env::var_os("LEFT_GRIDS").is_some() {
+        // The grids of pads the plan finds on the board, each by its pads inside.
+        let name = |id: board::ItemId| match board.item(id).map(|it| &it.kind) {
+            Some(board::Kind::Pad { footprint, number, .. }) => format!("{}-{number}", board.footprints[*footprint].reference),
+            _ => "?".to_string(),
+        };
+        for g in plan::grids(&board) {
+            println!("grid: pitch {:.3} mm, {} corners to its outline, inside: {}", g.pitch, g.hull.len(), g.inside.iter().map(|z| format!("{} (ring {}, {} gaps)", name(z.pad), z.ring, z.gaps.len())).collect::<Vec<_>>().join(", "));
+        }
+        return;
+    }
+    let mut plan = plan::plan(&board);
+    if std::env::var_os("LEFT_HOLES").is_some() {
+        let pads = plan::served_by_holes(&board, &plan);
+        let mut again = plan::start(&board);
+        let given = plan::holes_before(&board, &mut again, pads.clone());
+        println!("first plan: {} left; holes asked for {} pads, {given} given", plan.left.len(), pads.len());
+        if given > 0 {
+            plan::add(&board, &mut again, plan::wants(&board::connectivity_without_pours(&board).airlines));
+            plan = again;
+        }
+    }
     let name = |id: board::ItemId| match board.item(id).map(|it| &it.kind) {
         Some(board::Kind::Pad { footprint, number, .. }) => format!("{}-{number}", board.footprints[*footprint].reference),
         _ => "?".to_string(),

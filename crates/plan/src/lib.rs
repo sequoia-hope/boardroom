@@ -1323,7 +1323,12 @@ pub fn served_by_holes(board: &Board, plan: &Plan) -> Vec<ItemId> {
 
 /// Gives a hole to each of `pads` that can hold one, before the board's connections are
 /// planned: how many were given. None is put where it would shut another net's pin in
-/// ([`Spots::shuts`]), nor where a strand that is laid already, the stub of a pin fanned out,
+/// ([`Spots::shuts`]), nor in the field of a grid of balls ([`Grid::field`]: round-pendant
+/// e's LED drivers, 2026-12-08, six by six balls with LEDs on the other side of the board;
+/// 22 of a driver's 36 balls were given holes, the holes of the LEDs' pads came through
+/// among them, and the balls that could hold none, for an LED's pad under them, had no way:
+/// the first driver and what is round it routed alone came to 8 connections open, and to
+/// none with no holes at all), nor where a strand that is laid already, the stub of a pin fanned out,
 /// is in its way: that stub would be lifted for good, and its pin left with no way (the
 /// first driver's pin 3 of the parallelogram, under an LED's pad, in eight orders of ten).
 pub fn holes_before(board: &Board, plan: &mut Plan, mut pads: Vec<ItemId>) -> usize {
@@ -1334,6 +1339,14 @@ pub fn holes_before(board: &Board, plan: &mut Plan, mut pads: Vec<ItemId>) -> us
     let spots = first.space.spots.clone();
     let mut found = holes(board, &pads, &first.space.vias());
     found.retain(|h| !spots.shuts(h.1, h.2));
+    // Nor in the field of a grid: a hole is a via on every layer, kept from as a hole is.
+    // Between two balls of a grid one track passes, and none between a ball with a via in
+    // it and the next; and a via that comes through from a pad on the other side stands in
+    // the way out of the balls on the rim. A ball leaves by a track between the others, as
+    // a designer has most of them do, and is given a hole only when that finds it no way
+    // ([`hole`]).
+    let grids = grids(board);
+    found.retain(|h| !grids.iter().any(|g| g.field(h.1)));
     for sheet in &plan.sheets {
         if let Some(traces) = carry::traces(board, sheet, &Some) {
             found.retain(|h| !traces.iter().any(|t| t.pts.windows(2).any(|s| space::point_segment(h.1, s[0], s[1]) < spots.apart)));
@@ -1734,17 +1747,187 @@ pub fn tidy(board: &Board, plan: &mut Plan) {
     plan.vias = vias_of(&plan.sheets);
 }
 
-/// Plans more connections into a plan, in the order given. Those already in it may be lifted
-/// and laid again to let one through.
+/// Plans more connections into a plan, in the order of [`order`]. Those already in it may be
+/// lifted and laid again to let one through.
 pub fn add(board: &Board, plan: &mut Plan, more: Vec<Want>) {
     let first = plan.wants.len();
     plan.wants.extend(more);
-    // A net a custom rule holds to a length (a crystal's, a flash clock's) is laid first, while
-    // its straight way is open; the rest shortest first, as they come.
-    let mut bounded: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
-    let mut order: Vec<usize> = (first..plan.wants.len()).collect();
-    order.sort_by_key(|&c| !*bounded.entry(plan.wants[c].net).or_insert_with(|| board.net_maximum("length", plan.wants[c].net).is_some()));
+    let order = order(board, &plan.wants, first);
     place(board, plan, &order);
+}
+
+/// The order the connections of `wants` from `first` on are laid in, each by its place in
+/// `wants`: a net a custom rule holds to a length (a crystal's, a flash clock's) first, while
+/// its straight way is open; then the connections of a pad inside a grid ([`Inside`]), the
+/// deepest first: its way out is between the pads round it, and those have other ways; the
+/// rest as they come, shortest first.
+pub fn order(board: &Board, wants: &[Want], first: usize) -> Vec<usize> {
+    let mut bounded: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+    let mut order: Vec<usize> = (first..wants.len()).collect();
+    order.sort_by_key(|&c| !*bounded.entry(wants[c].net).or_insert_with(|| board.net_maximum("length", wants[c].net).is_some()));
+    let inside = inside(board);
+    if !inside.is_empty() {
+        let deep = |c: usize| inside.iter().filter(|z| z.pad == wants[c].from || z.pad == wants[c].to).map(|z| z.ring).max().unwrap_or(0);
+        order.sort_by_key(|&c| (!bounded[&wants[c].net], std::cmp::Reverse(deep(c))));
+    }
+    order
+}
+
+/// A part needs this many pads on a layer for any of them to count as inside the others.
+const GRID: usize = 9;
+/// A pad inside a grid is no farther from the nearest of its part's pads than this many times
+/// the least distance between two of them.
+const APART: f64 = 1.5;
+
+/// A pad inside its part's other pads on its layer (a ball of a grid that is not on its rim)
+/// that a track of its net can leave between them: what it has for ways out on its own
+/// layer are those gaps, and the pads round it have others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inside {
+    pub pad: ItemId,
+    /// How deep it lies: 1 inside the outermost ring of the part's pads (those on the hull
+    /// of their middles), 2 inside the next, and so on.
+    pub ring: usize,
+    /// Each gap between two of the pads round it that a track of its net passes at its
+    /// narrowest: the gap's middle, and the two pads.
+    pub gaps: Vec<(space::P, [ItemId; 2])>,
+}
+
+/// A track of `net` at its narrowest, no longer than it is wide, at `at` on `layers`.
+fn dot_of_track(board: &Board, at: space::P, net: u32, layers: u64) -> board::Item {
+    let at = board::Point::new((at[0] * 1e6).round() as i64, (at[1] * 1e6).round() as i64);
+    board::Item { kind: Kind::Track, net, layers, shape: board::Shape::Capsule { a: at, b: at, r: (least_width(board, net) * 1e6).round() as i64 / 2 }, hole: None, locked: false, span: None }
+}
+
+/// A part with pads inside its others ([`Inside`]): a chip of balls in rows and columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grid {
+    /// The layer its pads are on, as a pad has it.
+    pub layers: u64,
+    /// The outline round the middles of its pads.
+    pub hull: Vec<space::P>,
+    /// The least distance between the middles of two of its pads, mm.
+    pub pitch: f64,
+    /// Its pads that are inside the others.
+    pub inside: Vec<Inside>,
+}
+
+impl Grid {
+    /// Whether `p` is among the grid's pads or nearer their outline than the pads are to
+    /// each other: where the tracks that leave its pads run.
+    pub fn field(&self, p: space::P) -> bool {
+        let n = self.hull.len();
+        space::inside(p, &self.hull) || (0..n).any(|i| space::point_segment(p, self.hull[i], self.hull[(i + 1) % n]) < self.pitch)
+    }
+}
+
+/// The pads of `board` that lie inside a grid ([`Inside`]), in the order of their numbers.
+/// A part of fewer than [`GRID`] pads on a layer has none, and neither has one whose pads
+/// let no track between them, nor a pad that stands apart from the rest (the pad under a
+/// chip with pins on four sides).
+pub fn inside(board: &Board) -> Vec<Inside> {
+    let mut out: Vec<Inside> = grids(board).into_iter().flat_map(|g| g.inside).collect();
+    out.sort_by_key(|z| z.pad);
+    out
+}
+
+/// The grids of `board` ([`Grid`]), in the order of their parts.
+pub fn grids(board: &Board) -> Vec<Grid> {
+    let mut parts: std::collections::BTreeMap<(usize, u64), Vec<(ItemId, space::P)>> = std::collections::BTreeMap::new();
+    for (id, item) in board.items() {
+        if let Kind::Pad { footprint, .. } = item.kind
+            && item.layers.count_ones() == 1
+            && let Some(b) = board.bbox(id)
+        {
+            parts.entry((footprint, item.layers)).or_default().push((id, [(b.min.x + b.max.x) as f64 / 2e6, (b.min.y + b.max.y) as f64 / 2e6]));
+        }
+    }
+    let mut out = Vec::new();
+    let mut scratch: Option<Board> = None;
+    for ((_, layers), all) in parts.into_iter().filter(|p| p.1.len() >= GRID) {
+        // Two shapes of one pad at one place are not two pads.
+        let pitch = all.iter().enumerate().flat_map(|(i, a)| all[i + 1..].iter().map(move |b| space::dist(a.1, b.1))).filter(|&d| d > 1e-6).fold(f64::MAX, f64::min);
+        let mut pads = all.clone();
+        let mut ring = 0;
+        let mut rim: Vec<space::P> = Vec::new();
+        let mut deep: Vec<(ItemId, space::P, usize)> = Vec::new();
+        while pads.len() >= 3 {
+            let hull = hull(&pads.iter().map(|p| p.1).collect::<Vec<_>>());
+            if hull.len() < 3 {
+                break;
+            }
+            let on = |p: space::P| (0..hull.len()).any(|i| space::point_segment(p, hull[i], hull[(i + 1) % hull.len()]) < 0.01);
+            let (outer, rest): (Vec<_>, Vec<_>) = pads.into_iter().partition(|p| on(p.1));
+            if ring > 0 {
+                deep.extend(outer.iter().map(|p| (p.0, p.1, ring)));
+            } else {
+                rim = hull;
+            }
+            pads = rest;
+            ring += 1;
+        }
+        deep.extend(pads.iter().map(|p| (p.0, p.1, ring)));
+        let mut inside = Vec::new();
+        for (pad, at, ring) in deep {
+            let Some(item) = board.item(pad) else { continue };
+            if item.net == 0 {
+                continue;
+            }
+            // The pads round it: those not much farther off than the nearest; and the gaps
+            // between two of them that stand side by side.
+            let nearest = all.iter().filter(|p| p.0 != pad).map(|p| space::dist(p.1, at)).fold(f64::MAX, f64::min);
+            // A ball among balls stands as near the next as any two of them do, or across a
+            // square of them. The pad under a chip with pins round it is far from them all.
+            if nearest > APART * pitch {
+                continue;
+            }
+            let round: Vec<&(ItemId, space::P)> = all.iter().filter(|p| p.0 != pad && space::dist(p.1, at) < 1.5 * nearest).collect();
+            let mut gaps = Vec::new();
+            for (i, x) in round.iter().enumerate() {
+                for y in &round[i + 1..] {
+                    if space::dist(x.1, y.1) >= 1.2 * nearest {
+                        continue;
+                    }
+                    let middle = [(x.1[0] + y.1[0]) / 2.0, (x.1[1] + y.1[1]) / 2.0];
+                    let scratch = scratch.get_or_insert_with(|| board.clone());
+                    let track = scratch.insert(dot_of_track(board, middle, item.net, item.layers));
+                    if board::check_item(scratch, track).is_empty() {
+                        gaps.push((middle, [x.0, y.0]));
+                    }
+                    scratch.remove(track);
+                }
+            }
+            if !gaps.is_empty() {
+                inside.push(Inside { pad, ring, gaps });
+            }
+        }
+        if !inside.is_empty() {
+            out.push(Grid { layers, hull: rim, pitch, inside });
+        }
+    }
+    out
+}
+
+/// The corners of the smallest outline with no dents that holds every point.
+fn hull(points: &[space::P]) -> Vec<space::P> {
+    let mut pts = points.to_vec();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup();
+    let cross = |o: space::P, a: space::P, b: space::P| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let half = |pts: &mut dyn Iterator<Item = space::P>| {
+        let mut out: Vec<space::P> = Vec::new();
+        for p in pts {
+            while out.len() >= 2 && cross(out[out.len() - 2], out[out.len() - 1], p) <= 1e-12 {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+        out
+    };
+    let mut lower = half(&mut pts.iter().copied());
+    lower.extend(half(&mut pts.iter().rev().copied()));
+    lower
 }
 
 /// Lays again the connections a wire could not be drawn for (each the connection's number and
