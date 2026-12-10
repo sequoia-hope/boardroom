@@ -139,12 +139,14 @@ pub struct KeptJoined {
 const REACH: Nm = 1_000_000;
 
 impl KeptJoined {
-    /// Whether `item` may narrow it: other copper, of a net not let cut it, on a layer it pours
-    /// and near it.
+    /// Whether `item` may narrow it: other copper on a layer it pours and near it. Copper of a
+    /// net let cut it is asked too: it makes new sections, and is no fault for that, but laid
+    /// beside copper that stood clear while the pour was wide there it can leave that copper
+    /// shutting a section's one way between its pins (round pendant p1-66, 2026-12-09: a +1V1
+    /// track across the RP2350 band's corner, beside a via laid earlier).
     pub fn touched_by(&self, board: &Board, id: ItemId, item: &crate::model::Item) -> bool {
         matches!(item.kind, Kind::Track | Kind::Via)
             && item.net != self.net
-            && !self.cut_by.contains(&item.net)
             && item.layers & self.layers != 0
             && board.bbox(id).unwrap_or_else(|| item.shape.bbox()).overlaps(self.reach)
     }

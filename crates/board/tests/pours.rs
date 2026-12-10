@@ -11,7 +11,7 @@ fn board(connect: &str, clearance: f64, parts: &str) -> Board {
     let text = format!(
         "(kicad_pcb (version 20240108) (generator \"pcbnew\") (general (thickness 1.6))
          (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (44 \"Edge.Cuts\" user))
-         (net 0 \"\") (net 1 \"A\") (net 2 \"B\")
+         (net 0 \"\") (net 1 \"A\") (net 2 \"B\") (net 3 \"C\")
          (gr_rect (start 0 0) (end 20 20) (layer \"Edge.Cuts\") (width 0.1))
          {parts}
          (zone (net 1) (net_name \"A\") (layer \"F.Cu\") (hatch edge 0.5) (connect_pads {connect} (clearance {clearance})) (min_thickness 0.25)
@@ -183,6 +183,30 @@ fn copper_of_a_net_let_cut_a_kept_pour_is_no_fault() {
     let wall = b.insert(Item { kind: Kind::Track, net: 2, layers: 1, shape: Shape::Capsule { a: at((10.0, 0.5)), b: at((10.0, 19.5)), r: nm(0.1e-3) }, hole: None, locked: false, span: None });
     assert!(!check_item(&b, wall).iter().any(|v| v.rule == Rule::KeptJoined));
     assert_eq!(sections(&b, zone, &[2], 100_000).len(), 2);
+}
+
+/// Copper of a net let cut a kept pour is held to it all the same: laid beside a via of
+/// another net that stood clear while the pour was wide there, it can leave that via shutting
+/// the one way left between a section's pins, and is then the fault (round pendant p1-66 with
+/// its RP2350 block pinned, 2026-12-09: a +1V1 track across the band's corner made a via laid
+/// earlier break the section of pins 11 and 20, and the 55 tracks and vias near the band laid
+/// after it were faulted for it).
+#[test]
+fn copper_of_a_net_let_cut_a_kept_pour_that_leaves_it_broken_is_a_fault() {
+    let pads = [pad("U1", 5.0, 10.0, A), pad("U2", 15.0, 10.0, A)].concat();
+    let mut b = board("yes", 0.2, &pads);
+    let zone = b.zone_areas[0].zone;
+    assert_eq!(b.keep_joined(zone, &[2], 100_000).len(), 1);
+    let at = |p: (f64, f64)| Point::new(nm(p.0 * 1e-3), nm(p.1 * 1e-3));
+    let kept = |b: &Board, id| check_item(b, id).iter().filter(|v| v.rule == Rule::KeptJoined).count();
+    // Net C's via near the pour's edge: the pour still runs round it below.
+    let p = at((10.0, 1.5));
+    let via = b.insert(Item { kind: Kind::Via, net: 3, layers: 3, shape: Shape::Capsule { a: p, b: p, r: nm(0.3e-3) }, hole: Some((p, nm(0.15e-3))), locked: false, span: None });
+    assert_eq!(kept(&b, via), 0);
+    // Net B's wall from just under the via to the far edge: the only way left between the pads
+    // was between the two.
+    let wall = b.insert(Item { kind: Kind::Track, net: 2, layers: 1, shape: Shape::Capsule { a: at((10.0, 2.3)), b: at((10.0, 19.5)), r: nm(0.1e-3) }, hole: None, locked: false, span: None });
+    assert_eq!(kept(&b, wall), 1);
 }
 
 /// What the pours join is left to them, for a router finishing a board whose power nets lie
