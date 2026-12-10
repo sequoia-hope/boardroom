@@ -1271,28 +1271,97 @@ pub fn wanting_holes(board: &Board, plan: &Plan) -> Vec<ItemId> {
 /// about again the next time: what stood in its hole's way may have gone by then (round
 /// pendant e, 2026-12-09: such pads were marked as tried with the ones given holes, and the
 /// balls of its drivers left with no way at the end were all pads asked about once and
-/// never again). False if no pad was given one.
+/// never again). A pad that can hold none may still leave once a neighbour gives way: each
+/// connection the cheapest way of one with no way goes across, that leaves a pad within
+/// [`HOLE_BESIDE`] of its ends, a pad that can hold a hole, is given one there, lifted, and
+/// laid again after the one with no way ([`beside`]). False if no pad was given one.
 pub fn hole(board: &Board, plan: &mut Plan) -> bool {
     let mut pads = wanting_holes(board, plan);
     let Some(first) = plan.sheets.first() else { return false };
+    let also = beside(board, plan, &mut pads);
     let standing = first.space.vias();
     let found = holes(board, &pads, &standing);
     if found.is_empty() {
         return false;
     }
     pads.retain(|p| found.iter().any(|h| h.0 == *p));
-    if holed(board, plan, &pads, &found) {
+    // Lifted with the holes given: the connections of the neighbours given one, and with them
+    // those with no way they were given one for.
+    let with = |plan: &Plan, given: &[ItemId]| -> Vec<usize> {
+        let of: Vec<usize> = also.iter().copied().filter(|&c| [plan.wants[c].from, plan.wants[c].to].iter().any(|p| given.contains(p))).collect();
+        if of.is_empty() {
+            return of;
+        }
+        of.into_iter().chain(also.iter().copied().filter(|&c| plan.left.iter().any(|l| l.connection == c))).collect()
+    };
+    let lifted = with(plan, &pads);
+    if holed(board, plan, &pads, &found, &lifted) {
         return true;
     }
     let mut any = false;
     for h in &found {
-        if holed(board, plan, &[h.0], std::slice::from_ref(h)) {
+        let lifted = with(plan, &[h.0]);
+        if holed(board, plan, &[h.0], std::slice::from_ref(h), &lifted) {
             any = true;
         } else {
             plan.refused.push(h.0);
         }
     }
     any
+}
+
+/// How near the ends of a connection with no way a neighbour's pad stands that is given a
+/// hole to let it through ([`beside`]), mm: the balls round a ball of a grid at 0.5 mm, and the
+/// ring past them.
+const HOLE_BESIDE: f64 = 1.5;
+
+/// For each connection with no way: the connections its cheapest way across others' strands
+/// goes across that leave a pad within [`HOLE_BESIDE`] of its ends, a pad that can hold a hole
+/// and has not been asked about; those pads are added to `pads`, and the connections returned,
+/// with the ones with no way they are for. A ball shut in by its neighbours' strands where it
+/// can hold no hole itself (round pendant e, 2026-12-09: ball U1-B4 inside the loop of ball
+/// C4's track, an LED's pad under B4; its designer drills C4). Cut pieces of that board 1, 0,
+/// 0, 0 open against 1, 1, 1, 0; the whole board 5 not done against 6 (one run each); p2 over
+/// ten orders 3 open, whole in 8, against 3 and 7; our other boards and the clean set the same
+/// byte for byte.
+fn beside(board: &Board, plan: &Plan, pads: &mut Vec<ItemId>) -> Vec<usize> {
+    let Some(first) = plan.sheets.first() else { return Vec::new() };
+    let _held = space::Frozen::hold(board);
+    let dear: Vec<f64> = (0..plan.sheets.len())
+        .map(|l| match (plan.planes.contains(&l), plan.closed.contains(&l)) {
+            (false, _) => 1.0,
+            (true, false) => ON_A_POURED_SIDE,
+            (true, true) => ON_A_PLANE,
+        })
+        .collect();
+    let joined = plan.joined.clone();
+    let job = Job { board, dear: &dear, wants: &plan.wants, joined: &joined };
+    let spots = &first.space.spots;
+    let middle = |pad: ItemId| board.bbox(pad).map(|b| [(b.min.x + b.max.x) as f64 / 2e6, (b.min.y + b.max.y) as f64 / 2e6]);
+    let mut also: Vec<usize> = Vec::new();
+    for l in &plan.left {
+        let Some((_, over)) = job.across(&plan.sheets, l.connection, &[], true) else { continue };
+        let ends: Vec<space::P> = [l.from, l.to].into_iter().filter_map(middle).collect();
+        let mut any = false;
+        for &o in over.iter().filter(|&&o| !plan.wants[o].stub) {
+            for pad in [plan.wants[o].from, plan.wants[o].to] {
+                let near = middle(pad).is_some_and(|m| ends.iter().any(|&e| space::dist(e, m) <= HOLE_BESIDE));
+                if near && holds_a_hole(board, pad) && !spots.wanted.contains(&pad) && !plan.refused.contains(&pad) && !spots.holes.iter().any(|h| h.0 == pad) {
+                    pads.push(pad);
+                    also.push(o);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            also.push(l.connection);
+        }
+    }
+    pads.sort();
+    pads.dedup();
+    also.sort_unstable();
+    also.dedup();
+    also
 }
 
 /// How far apart at most the pads of a connection are that is given holes for having needed
@@ -1359,10 +1428,10 @@ pub fn holes_before(board: &Board, plan: &mut Plan, mut pads: Vec<ItemId>) -> us
     // Only the pads given a hole are marked as tried: a ball passed over here is given one
     // by [`hole`] if its connection finds no way.
     pads.retain(|p| found.iter().any(|h| h.0 == *p));
-    if holed(board, plan, &pads, &found) {
+    if holed(board, plan, &pads, &found, &[]) {
         return found.len();
     }
-    found.iter().filter(|h| holed(board, plan, &[h.0], std::slice::from_ref(*h))).count()
+    found.iter().filter(|h| holed(board, plan, &[h.0], std::slice::from_ref(*h), &[])).count()
 }
 
 /// How many times the strands a hole's pad leaves too little room are lifted and the holes
@@ -1373,11 +1442,12 @@ const HOLE_LIFTS: usize = 4;
 /// and lays again what was in their way and the connections that have one now. False, with
 /// the plan as it was, if the strands that stay cannot be carried onto the layers with the
 /// holes in them.
-fn holed(board: &Board, plan: &mut Plan, pads: &[ItemId], found: &[(ItemId, space::P, u32)]) -> bool {
+fn holed(board: &Board, plan: &mut Plan, pads: &[ItemId], found: &[(ItemId, space::P, u32)], also: &[usize]) -> bool {
     let Some(first) = plan.sheets.first() else { return false };
     let spots = first.space.spots.clone();
-    // The strands in a hole's way, on any layer: nearer its middle than two vias may stand.
-    let mut which: Vec<usize> = Vec::new();
+    // The strands in a hole's way, on any layer: nearer its middle than two vias may stand; and
+    // the connections `also` asked to be laid again.
+    let mut which: Vec<usize> = also.to_vec();
     for sheet in &plan.sheets {
         let Some(traces) = carry::traces(board, sheet, &Some) else { return false };
         for t in &traces {
@@ -1440,6 +1510,10 @@ fn holed(board: &Board, plan: &mut Plan, pads: &[ItemId], found: &[(ItemId, spac
     which.retain(|&c| !plan.wants[c].stub);
     which.sort_by(|&a, &b| plan.wants[a].apart.total_cmp(&plan.wants[b].apart).then(a.cmp(&b)));
     which.dedup();
+    // Of `also`, those with no way, that the others were lifted for, go first.
+    let before: Vec<usize> = which.iter().copied().filter(|c| also.contains(c) && plan.left.iter().any(|l| l.connection == *c)).collect();
+    which.retain(|c| !before.contains(c));
+    which.splice(0..0, before);
     plan.left.retain(|l| !which.contains(&l.connection));
     place(board, plan, &which);
     true
