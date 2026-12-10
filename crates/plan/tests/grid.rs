@@ -120,3 +120,37 @@ fn no_hole_is_given_in_the_field_of_a_grid() {
     let given: Vec<String> = plan.sheets[0].space.spots.holes.iter().map(|h| name(h.0)).collect();
     assert_eq!(given, ["D1-3"]);
 }
+
+/// A ball passed over before the board is planned is not marked as tried: if its connection
+/// then finds no way it is one of the pads a hole is wanted for. (As first written the rule
+/// marked every pad it was asked about, so the hole its own words promised a ball with no
+/// way never came: round pendant e, 2026-12-09.)
+#[test]
+fn a_ball_given_no_hole_ahead_is_still_wanted_one_when_it_has_no_way() {
+    let board = board();
+    let (ball, clear) = (pad(&board, "U1", "C3"), pad(&board, "D1", "3"));
+    let mut plan = plan::start(&board);
+    assert_eq!(plan::holes_before(&board, &mut plan, vec![ball, clear]), 1);
+    plan.left.push(plan::Left { connection: 0, net: board.item(ball).unwrap().net, from: ball, to: clear, why: String::new() });
+    assert_eq!(plan::wanting_holes(&board, &plan), vec![ball]);
+}
+
+/// Two balls with no way, one that can hold a hole and one that cannot for the pad under it
+/// on the other side: the first is given its hole, and the second is not marked as tried
+/// along with it, so it is asked about again the next time it has no way.
+#[test]
+fn a_pad_no_place_was_found_for_is_asked_about_again() {
+    let board = board();
+    let (holds, cannot, far) = (pad(&board, "U1", "C3"), pad(&board, "U1", "B2"), pad(&board, "U2", "1"));
+    let want = |from: ItemId| plan::Want { net: board.item(from).unwrap().net, from, to: far, apart: 5.0, into: Vec::new(), avoid: Vec::new(), stub: false, narrow: None };
+    let mut plan = plan::start(&board);
+    plan.wants = vec![want(holds), want(cannot)];
+    for (c, from) in [holds, cannot].into_iter().enumerate() {
+        plan.left.push(plan::Left { connection: c, net: board.item(from).unwrap().net, from, to: far, why: String::new() });
+    }
+    assert!(plan::hole(&board, &mut plan));
+    assert!(plan.sheets[0].space.spots.holes.iter().any(|h| h.0 == holds));
+    let spots = &plan.sheets[0].space.spots;
+    assert!(spots.wanted.contains(&holds));
+    assert!(!spots.wanted.contains(&cannot) && !plan.refused.contains(&cannot), "marked as tried: {:?} {:?}", spots.wanted, plan.refused);
+}

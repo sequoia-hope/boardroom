@@ -1267,15 +1267,20 @@ pub fn wanting_holes(board: &Board, plan: &Plan) -> Vec<ItemId> {
 /// that lies where a hole goes on another layer is lifted and laid again with them, and so is
 /// one the pad leaves too little room once it is the wider for its via. Where the plan cannot
 /// take all the holes together it takes them one by one, and a pad whose hole it cannot take
-/// at all is not asked about again ([`Plan::refused`]). False if no pad was given one.
+/// at all is not asked about again ([`Plan::refused`]). A pad no place was found for is asked
+/// about again the next time: what stood in its hole's way may have gone by then (round
+/// pendant e, 2026-12-09: such pads were marked as tried with the ones given holes, and the
+/// balls of its drivers left with no way at the end were all pads asked about once and
+/// never again). False if no pad was given one.
 pub fn hole(board: &Board, plan: &mut Plan) -> bool {
-    let pads = wanting_holes(board, plan);
+    let mut pads = wanting_holes(board, plan);
     let Some(first) = plan.sheets.first() else { return false };
     let standing = first.space.vias();
     let found = holes(board, &pads, &standing);
     if found.is_empty() {
         return false;
     }
+    pads.retain(|p| found.iter().any(|h| h.0 == *p));
     if holed(board, plan, &pads, &found) {
         return true;
     }
@@ -1287,10 +1292,6 @@ pub fn hole(board: &Board, plan: &mut Plan) -> bool {
             plan.refused.push(h.0);
         }
     }
-    // The pads no hole was found for are not looked at again either.
-    let Some(first) = plan.sheets.first() else { return any };
-    let spots = &first.space.spots;
-    plan.refused.extend(pads.iter().copied().filter(|p| !spots.wanted.contains(p) && !found.iter().any(|h| h.0 == *p)));
     any
 }
 
@@ -1355,6 +1356,9 @@ pub fn holes_before(board: &Board, plan: &mut Plan, mut pads: Vec<ItemId>) -> us
     if found.is_empty() {
         return 0;
     }
+    // Only the pads given a hole are marked as tried: a ball passed over here is given one
+    // by [`hole`] if its connection finds no way.
+    pads.retain(|p| found.iter().any(|h| h.0 == *p));
     if holed(board, plan, &pads, &found) {
         return found.len();
     }
