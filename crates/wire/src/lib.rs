@@ -1639,6 +1639,16 @@ fn tied(board: &Board, plan: &Plan, mut drawing: Drawing, before: &[(ItemId, usi
 /// thread each, and the four fanned out are dropped where the first comes out whole. Which
 /// is kept follows from what each comes to and never from which thread was quicker
 /// ([`Race`]): a board routed again comes out the same.
+///
+/// A two-layer board with a ground side ([`plan::ground_side`]: the one side a pour covers,
+/// or of two the one without the surface-mount parts) is routed one way more beside those,
+/// as the first but with that side kept ([`plan::keep_ground`]): a track there costs four
+/// times its length, so a connection runs on the other side and crosses this one in a short
+/// hop where it must, as the designers of such boards do, and the pour stays in one piece.
+/// Whole so, that is the board, whatever the others come to, and they are ended. Else it is
+/// still taken where it leaves no more open than the best of them: keeping the pour whole
+/// never costs a connection. It is given up where it falls well behind the first way as the
+/// pours are joined ([`Race`]), so a board it does not suit is not held up by it.
 pub fn route(board: &Board) -> (Plan, Drawing) {
     route_watched(board, &|_| (), &|way, why| eprintln!("wire: the {} way crashed and is left out: {why}", WAYS[way]))
 }
@@ -1649,13 +1659,19 @@ pub fn route(board: &Board) -> (Plan, Drawing) {
 /// that finds no path drawn before the wires beside it, and the vias beside what is still
 /// not drawn moved a little ([`nudged`]).
 ///
+/// The last is the first again with the board's ground side kept ([`GROUND`]), for a
+/// two-layer board that has one.
+///
 /// The squeezed ways are ways of their own, and not how the others are drawn, because what
 /// they come to is another board and not always a better one (2026-11-30 and 12-01, with
 /// every way squeezed: parallelogram p2-132-usb6 with filled vias 1, 9, 3, 0, 10 connections
 /// open over five orders against 5, 6, 12, 11, 9, but easy2350 2 or 4 to 5 over thirteen
 /// against a steady 3, and pendant p1-66 12 over five against 7). Side by side the one with
 /// fewest open is kept, and a way that ties with an earlier one is not.
-pub const WAYS: [&str; 5] = ["first", "spread", "tips", "spread2", "tips2"];
+pub const WAYS: [&str; 6] = ["first", "spread", "tips", "spread2", "tips2", "ground"];
+
+/// Which of [`WAYS`] is the one with the board's ground side kept.
+const GROUND: usize = 5;
 
 /// One stage of a run come to its end: which way it is of ([`WAYS`]), how long that way has
 /// been at work, what was done, and the plan as it then stands, with its drawing where the
@@ -1687,36 +1703,7 @@ pub fn route_watched(board: &Board, watch: &(dyn Fn(&Step) + Sync), crashed: &dy
         let (plan, drawing, _) = hops::hops(board, plan, drawing);
         return (plan, drawing);
     }
-    // The ways side by side, each on a thread of its own. The fanned-out ones are for a board
-    // the first leaves open, and are told to stop, at the end of what they are at, once the
-    // first has come out whole and is sure to be kept; and a way well behind the others where
-    // the pours are joined is told to stop too ([`Race`]). What is kept is as it would be with
-    // one after the other and the same ways dropped.
-    let race = Race::default();
-    let (plain, fanned) = std::thread::scope(|scope| {
-        let race = &race;
-        let fanned: Vec<_> = [(plan::Fan::Spread, false), (plan::Fan::Tight, false), (plan::Fan::Spread, true), (plan::Fan::Tight, true)].into_iter().enumerate().map(|(i, (fan, squeezed))| scope.spawn(move || race.run(i + 1, |told| route_with(board, Some(fan), squeezed, &race.stop[i + 1], told, watch)))).collect();
-        let plain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| race.run(0, |told| route_with(board, None, false, &race.stop[0], told, watch))));
-        let still = plain.as_ref().ok().and_then(|p| p.as_ref()).map(|p| open(board, &p.0, &p.1));
-        if still == Some(0) {
-            race.whole();
-        }
-        let mut ways = outlived(std::iter::once(plain).chain(fanned.into_iter().map(|f| f.join())).collect(), crashed).into_iter();
-        let plain = ways.next().flatten();
-        (plain.zip(still), ways.collect::<Vec<_>>())
-    });
-    let dropped = race.dropped();
-    let mut kept: Option<(usize, Plan, Drawing)> = plain.filter(|_| !dropped[0]).map(|((plan, drawing), still)| (still, plan, drawing));
-    for (i, way) in fanned.into_iter().enumerate() {
-        if kept.as_ref().is_some_and(|k| k.0 == 0) {
-            break;
-        }
-        let Some((other, drawn)) = way.filter(|_| !dropped[i + 1]) else { continue };
-        let open = open(board, &other, &drawn);
-        if kept.as_ref().is_none_or(|k| open < k.0) {
-            kept = Some((open, other, drawn));
-        }
-    }
+    let kept = raced(board, watch, crashed);
     let Some((_, plan, drawing)) = kept else { return (plan::start(board), Drawing::default()) };
     let said = |what: &str, plan: &Plan, drawing: &Drawing| {
         if std::env::var("WIRE_LOOSE").is_ok() {
@@ -1753,6 +1740,61 @@ pub fn route_watched(board: &Board, watch: &(dyn Fn(&Step) + Sync), crashed: &dy
     (plan, drawing)
 }
 
+/// The ways of [`WAYS`] side by side, and the one kept: with how many connections it leaves
+/// open. None where none of them came to a board.
+fn raced(board: &Board, watch: &(dyn Fn(&Step) + Sync), crashed: &dyn Fn(usize, &str)) -> Option<(usize, Plan, Drawing)> {
+    // The ways side by side, each on a thread of its own. The fanned-out ones are for a board
+    // the first leaves open, and are told to stop, at the end of what they are at, once the
+    // first has come out whole and is sure to be kept; and a way well behind the others where
+    // the pours are joined is told to stop too ([`Race`]). What is kept is as it would be with
+    // one after the other and the same ways dropped.
+    let race = Race::default();
+    let (plain, fanned, ground) = std::thread::scope(|scope| {
+        let race = &race;
+        let fanned: Vec<_> = [(plan::Fan::Spread, false), (plan::Fan::Tight, false), (plan::Fan::Spread, true), (plan::Fan::Tight, true)].into_iter().enumerate().map(|(i, (fan, squeezed))| scope.spawn(move || race.run(i + 1, |told| route_with(board, Some(fan), squeezed, &race.stop[i + 1], told, watch)))).collect();
+        // With the ground side kept, where the board has one: whole, and not given up on the
+        // way, it ends the others.
+        let ground = scope.spawn(move || {
+            let drawn = race.run(GROUND, |told| route_as(board, None, false, true, &race.stop[GROUND], told, watch));
+            if drawn.as_ref().is_some_and(|(plan, drawing)| open(board, plan, drawing) == 0) {
+                race.ground_whole();
+            }
+            drawn
+        });
+        let plain = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| race.run(0, |told| route_with(board, None, false, &race.stop[0], told, watch))));
+        let still = plain.as_ref().ok().and_then(|p| p.as_ref()).map(|p| open(board, &p.0, &p.1));
+        if still == Some(0) {
+            race.whole();
+        }
+        let mut ways = outlived(std::iter::once(plain).chain(fanned.into_iter().map(|f| f.join())).chain([ground.join()]).collect(), crashed).into_iter();
+        let plain = ways.next().flatten();
+        let mut fanned: Vec<_> = ways.collect();
+        let ground = fanned.pop().flatten();
+        (plain.zip(still), fanned, ground)
+    });
+    let dropped = race.dropped();
+    let ground = ground.filter(|_| !dropped[GROUND]).map(|(plan, drawing)| (open(board, &plan, &drawing), plan, drawing));
+    if ground.as_ref().is_some_and(|g| g.0 == 0) {
+        return ground;
+    }
+    let mut kept: Option<(usize, Plan, Drawing)> = plain.filter(|_| !dropped[0]).map(|((plan, drawing), still)| (still, plan, drawing));
+    for (i, way) in fanned.into_iter().enumerate() {
+        if kept.as_ref().is_some_and(|k| k.0 == 0) {
+            break;
+        }
+        let Some((other, drawn)) = way.filter(|_| !dropped[i + 1]) else { continue };
+        let open = open(board, &other, &drawn);
+        if kept.as_ref().is_none_or(|k| open < k.0) {
+            kept = Some((open, other, drawn));
+        }
+    }
+    // With the ground side kept and no more open than the best of the others: that one.
+    match (ground, kept) {
+        (Some(ground), Some(kept)) => Some(if ground.0 <= kept.0 { ground } else { kept }),
+        (ground, kept) => ground.or(kept),
+    }
+}
+
 /// What each way came to, a way that panicked having come to nothing: `crashed` is told which
 /// and with what. All of them panicked: the first one's panic goes on, there being no board.
 fn outlived<T>(ways: Vec<std::thread::Result<Option<T>>>, crashed: &dyn Fn(usize, &str)) -> Vec<Option<T>> {
@@ -1787,6 +1829,16 @@ const BEHIND: usize = 3;
 /// may have been well behind at a round the others have not come to yet, and would have been
 /// dropped there, and stopped short of whole, had they been quicker. It waits for those
 /// rounds to be judged ([`Race::whole`]), and ends the others only if it is still in then.
+///
+/// The way with the ground side kept ([`GROUND`]) is apart from all that. It is the board
+/// wherever it comes out whole, so the first way come out whole does not end it, and its
+/// counts drop no other way. It is set beside the first way alone, round by round, and given
+/// up where its fewest open so far is more than [`BEHIND`] allows over the first way's: by
+/// the first way's counts only, because those are the same however the threads fall (the
+/// fanned-out ways tell as far as they came before they were ended), and no further than
+/// the round the first way was itself dropped at, where it was. Come out whole, it waits as
+/// the first way does for the rounds that could still have it given up
+/// ([`Race::ground_whole`]), and then ends every other way.
 #[derive(Default)]
 struct Race {
     stop: [AtomicBool; WAYS.len()],
@@ -1803,8 +1855,15 @@ struct Judged {
     dropped: [bool; WAYS.len()],
     /// The last round judged.
     round: usize,
-    /// The first way came out whole and is kept: nothing more is judged.
+    /// The first way came out whole and is kept: the fanned-out ways are judged no more.
     over: bool,
+    /// The round the first way was dropped at.
+    first_dropped_at: Option<usize>,
+    /// The last round the way with the ground side kept was set beside the first way at.
+    ground_round: usize,
+    /// The way with the ground side kept came out whole and is the board: nothing more is
+    /// judged.
+    ended: bool,
 }
 
 impl Judged {
@@ -1825,7 +1884,26 @@ impl Judged {
             Some((round, _)) => self.round + 1 >= round,
             None => self.open[0].is_empty(),
         };
-        (judged || (1..WAYS.len()).all(|w| self.done[w] || self.dropped[w])).then_some(true)
+        (judged || (1..GROUND).all(|w| self.done[w] || self.dropped[w])).then_some(true)
+    }
+
+    /// Whether the way with the ground side kept, done, is still in for good (true) or given
+    /// up (false); None while a round is still to be judged that could have it given up, as
+    /// with [`Judged::first_kept`]. Every round is judged in the end ([`Race::beside_first`]),
+    /// so it never waits for nothing.
+    fn ground_kept(&self) -> Option<bool> {
+        if self.dropped[GROUND] {
+            return Some(false);
+        }
+        let fewest = self.open[GROUND].iter().scan(usize::MAX, |least, &open| {
+            *least = open.min(*least);
+            Some(*least)
+        });
+        let judged = match fewest.enumerate().find(|&(_, least)| least <= BEHIND) {
+            Some((round, _)) => self.ground_round + 1 >= round,
+            None => self.ground_round + 1 >= self.open[GROUND].len(),
+        };
+        judged.then_some(true)
     }
 }
 
@@ -1845,7 +1923,10 @@ impl Race {
 
     fn told(&self, way: usize, open: Option<usize>) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.over {
+        if s.ended || (s.over && way != GROUND) {
+            // Done all the same, for whoever waits on it.
+            s.done[way] |= open.is_none();
+            self.told.notify_all();
             return;
         }
         match open {
@@ -1855,9 +1936,9 @@ impl Race {
         self.told.notify_all();
         loop {
             let round = s.round + 1;
-            let ways: Vec<usize> = (0..WAYS.len()).filter(|&w| !s.dropped[w] && !s.open[w].is_empty()).collect();
-            let all_there = (0..WAYS.len()).all(|w| s.dropped[w] || s.done[w] || s.open[w].len() > round);
-            if !all_there || !ways.iter().any(|&w| s.open[w].len() > round) {
+            let ways: Vec<usize> = (0..GROUND).filter(|&w| !s.dropped[w] && !s.open[w].is_empty()).collect();
+            let all_there = (0..GROUND).all(|w| s.dropped[w] || s.done[w] || s.open[w].len() > round);
+            if s.over || !all_there || !ways.iter().any(|&w| s.open[w].len() > round) {
                 break;
             }
             let fewest = |w: usize| s.open[w].iter().take(round + 1).copied().min().unwrap_or(usize::MAX);
@@ -1869,8 +1950,38 @@ impl Race {
                 }
                 s.dropped[w] = true;
                 self.stop[w].store(true, Ordering::Relaxed);
+                if w == 0 {
+                    s.first_dropped_at = Some(round);
+                }
             }
             s.round = round;
+        }
+        self.beside_first(&mut s);
+    }
+
+    /// The way with the ground side kept set beside the first way alone, each round once the
+    /// first way has come to it or can tell no more, and once it is sure whether the first
+    /// way is dropped by then: its counts after the round it is dropped at are as far as it
+    /// came before it stopped, and not to be judged by.
+    fn beside_first(&self, s: &mut Judged) {
+        loop {
+            let round = s.ground_round + 1;
+            let sure = s.over || s.dropped[0] || s.round >= round || (0..GROUND).all(|w| s.done[w] || s.dropped[w]);
+            let there = s.dropped[0] || s.done[0] || s.open[0].len() > round;
+            if s.dropped[GROUND] || s.open[GROUND].len() <= round || !sure || !there {
+                break;
+            }
+            let to = s.first_dropped_at.map_or(round, |at| at.min(round));
+            let fewest = |w: usize, to: usize| s.open[w].iter().take(to + 1).copied().min().unwrap_or(usize::MAX);
+            let (first, ground) = (fewest(0, to), fewest(GROUND, round));
+            if ground > first.saturating_add(first / 4 + BEHIND) {
+                if std::env::var("WIRE_TIMES").is_ok() {
+                    eprintln!("           the ground way given up at round {round} of the pours: {ground} open at its fewest, {first} the first way's");
+                }
+                s.dropped[GROUND] = true;
+                self.stop[GROUND].store(true, Ordering::Relaxed);
+            }
+            s.ground_round = round;
         }
     }
 
@@ -1884,6 +1995,9 @@ impl Race {
     fn whole(&self) -> bool {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
+            if s.ended {
+                return false;
+            }
             if let Some(kept) = self.settle(&mut s) {
                 return kept;
             }
@@ -1891,12 +2005,40 @@ impl Race {
         }
     }
 
+    /// The way with the ground side kept has come out whole. Waits until it is known whether
+    /// it is kept ([`Judged::ground_kept`]); kept, it is the board: every other way is ended
+    /// and nothing more is judged. Whether it was kept.
+    fn ground_whole(&self) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(kept) = self.ground_settle(&mut s) {
+                return kept;
+            }
+            s = self.told.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// [`Race::ground_whole`] as far as it can be told now: None while it has to wait.
+    fn ground_settle(&self, s: &mut Judged) -> Option<bool> {
+        let kept = s.ground_kept()?;
+        if kept {
+            s.ended = true;
+            self.stop[..GROUND].iter().for_each(|stop| stop.store(true, Ordering::Relaxed));
+            self.told.notify_all();
+        }
+        Some(kept)
+    }
+
     /// [`Race::whole`] as far as it can be told now: None while it has to wait.
     fn settle(&self, s: &mut Judged) -> Option<bool> {
         let kept = s.first_kept()?;
         if kept {
             s.over = true;
-            self.stop.iter().for_each(|stop| stop.store(true, Ordering::Relaxed));
+            self.stop[..GROUND].iter().for_each(|stop| stop.store(true, Ordering::Relaxed));
+            // The first way is sure now, and the one with the ground side kept may be waiting
+            // on that.
+            self.beside_first(s);
+            self.told.notify_all();
         }
         Some(kept)
     }
@@ -1929,14 +2071,24 @@ fn without_spare(board: &Board, plan: &Plan, drawing: Drawing) -> Drawing {
 /// [`route`] one way: with the fine-pitch parts' ways out settled first, or without. None
 /// where there is no such part.
 fn route_with(board: &Board, fan: Option<plan::Fan>, squeezed: bool, stop: &AtomicBool, told: &dyn Fn(Option<usize>), watch: &(dyn Fn(&Step) + Sync)) -> Option<(Plan, Drawing)> {
+    route_as(board, fan, squeezed, false, stop, told, watch)
+}
+
+/// [`route_with`], and with `ground` the board's ground side kept ([`plan::keep_ground`]):
+/// None where it has none. Such a way tells of its stages as the one of [`WAYS`] it is.
+fn route_as(board: &Board, fan: Option<plan::Fan>, squeezed: bool, ground: bool, stop: &AtomicBool, told: &dyn Fn(Option<usize>), watch: &(dyn Fn(&Step) + Sync)) -> Option<(Plan, Drawing)> {
     let mut poured: Vec<u32> = board.zone_areas.iter().filter(|z| !z.kept && z.net != 0).map(|z| z.net).collect();
     poured.sort_unstable();
     poured.dedup();
+    if ground && plan::ground_side(board).is_none() {
+        return None;
+    }
     let lines = board::connectivity_without_pours(board).airlines;
     let mut memo = chain::Memo::default();
     let times = std::env::var("WIRE_TIMES").is_ok();
     let clock = std::time::Instant::now();
     let way = match fan {
+        _ if ground => GROUND,
         None => 0,
         Some(plan::Fan::Spread) => 1,
         Some(plan::Fan::Tight) => 2,
@@ -1950,7 +2102,7 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, squeezed: bool, stop: &Atom
         }
         watch(&Step { way, seconds: clock.elapsed().as_secs_f64(), what, plan, drawing, pours_to_come: pours_to_come.get() });
         if times {
-            eprintln!("{:7.2} s  {}{what}: {} strands, {} vias, {} left{}", clock.elapsed().as_secs_f64(), match way { 1 => "ways out first, ", 2 => "ways out at the tips, ", 3 => "ways out first, squeezed, ", 4 => "ways out at the tips, squeezed, ", _ => "" }, plan.sheets.iter().map(|s| s.laid().count()).sum::<usize>(), plan.vias.len(), plan.left.len(), drawing.map_or(String::new(), |d| format!(", {} drawn, {} not", d.wires.len(), d.undrawn.len())));
+            eprintln!("{:7.2} s  {}{what}: {} strands, {} vias, {} left{}", clock.elapsed().as_secs_f64(), match way { 1 => "ways out first, ", 2 => "ways out at the tips, ", 3 => "ways out first, squeezed, ", 4 => "ways out at the tips, squeezed, ", GROUND => "ground side kept, ", _ => "" }, plan.sheets.iter().map(|s| s.laid().count()).sum::<usize>(), plan.vias.len(), plan.left.len(), drawing.map_or(String::new(), |d| format!(", {} drawn, {} not", d.wires.len(), d.undrawn.len())));
             if std::env::var("WIRE_LEFT").is_ok() {
                 let pad = |id: ItemId| match board.item(id).map(|it| &it.kind) {
                     Some(board::Kind::Pad { footprint, number, .. }) => format!("{}-{number}", board.footprints[*footprint].reference),
@@ -1982,6 +2134,9 @@ fn route_with(board: &Board, fan: Option<plan::Fan>, squeezed: bool, stop: &Atom
     } else {
         plan::start(board)
     };
+    if ground && !plan::keep_ground(board, &mut plan) {
+        return None;
+    }
     if stopped() {
         return None;
     }
@@ -2352,6 +2507,121 @@ mod race {
 }
 
 #[cfg(test)]
+mod ground_way {
+    use super::*;
+
+    /// The counts of the first way, the first fanned-out way and the way with the ground side
+    /// kept, told in the given order of those three (0, 1, 2), each done after its last and a
+    /// way told to stop telling no more. Which were dropped: the first, the fanned-out one,
+    /// the one with the ground side kept.
+    fn told(counts: [&[usize]; 3], order: &[usize]) -> [bool; 3] {
+        const WAY: [usize; 3] = [0, 1, GROUND];
+        let race = Race::default();
+        (2..GROUND).for_each(|w| race.told(w, None));
+        let mut next = [0; 3];
+        for &i in order {
+            if next[i] > counts[i].len() {
+                continue;
+            }
+            if race.stop[WAY[i]].load(Ordering::Relaxed) {
+                next[i] = counts[i].len();
+            }
+            race.told(WAY[i], counts[i].get(next[i]).copied());
+            next[i] += 1;
+        }
+        assert!(next.iter().zip(counts).all(|(n, c)| *n > c.len()), "every way has its turns to the end");
+        WAY.map(|w| race.dropped()[w])
+    }
+
+    /// One after the other, turn about, and the last first.
+    const ORDERS: [&[usize]; 3] = [&[0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2], &[0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], &[2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0]];
+
+    #[test]
+    fn well_behind_the_first_way_it_is_given_up_whichever_is_quicker() {
+        // kinetoscope_cart: the first way has its pours joined at the second round, and with
+        // the ground side kept 11 connections are still open there.
+        for order in ORDERS {
+            assert_eq!(told([&[47, 0], &[], &[50, 11, 7]], order), [false, false, true], "{order:?}");
+        }
+        // Near the first way it goes on, and the first round says nothing.
+        for order in ORDERS {
+            assert_eq!(told([&[9, 4, 1], &[], &[42, 6, 2]], order), [false; 3], "{order:?}");
+        }
+    }
+
+    #[test]
+    fn its_counts_drop_no_other_way_and_the_fanned_out_ways_do_not_have_it_given_up() {
+        // Well ahead of the first way: the first way goes on.
+        for order in ORDERS {
+            assert_eq!(told([&[30, 20, 18], &[], &[30, 2, 0]], order), [false; 3], "{order:?}");
+        }
+        // The fanned-out way is well ahead of both and drops the first; the way with the
+        // ground side kept is no worse than the first way and stays.
+        for order in ORDERS {
+            assert_eq!(told([&[30, 20], &[10, 9, 8], &[30, 20, 19]], order), [true, false, false], "{order:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_first_way_tells_after_it_is_dropped_is_not_judged_by() {
+        // The first way is dropped at the second round (20 open to another's 9). Quick, it
+        // had told a third count of 2 before it was; slow, it never told it. The way with the
+        // ground side kept, 9 open at the third round, stays either way.
+        for order in ORDERS {
+            assert_eq!(told([&[30, 20, 2], &[10, 9, 8], &[30, 20, 9]], order), [true, false, false], "{order:?}");
+        }
+    }
+
+    #[test]
+    fn whole_it_waits_for_the_first_way_and_then_ends_every_other() {
+        let race = Race::default();
+        (1..GROUND).for_each(|w| race.told(w, None));
+        for open in [40, 6, 0] {
+            race.told(GROUND, Some(open));
+        }
+        race.told(GROUND, None);
+        // Six open at the second round: the first way, not there yet, could have it given up.
+        race.told(0, Some(38));
+        assert_eq!(race.ground_settle(&mut race.state.lock().unwrap()), None);
+        race.told(0, Some(4));
+        assert_eq!(race.ground_settle(&mut race.state.lock().unwrap()), Some(true));
+        assert!(race.stop[..GROUND].iter().all(|s| s.load(Ordering::Relaxed)), "the others are ended");
+        // And the first way, come out whole after all, is not the board.
+        race.told(0, None);
+        assert!(!race.whole());
+
+        // Given up at that round, it is not kept though it came out whole.
+        let race = Race::default();
+        (1..GROUND).for_each(|w| race.told(w, None));
+        for open in [40, 6, 0] {
+            race.told(GROUND, Some(open));
+        }
+        race.told(GROUND, None);
+        race.told(0, Some(38));
+        race.told(0, Some(1));
+        assert_eq!(race.ground_settle(&mut race.state.lock().unwrap()), Some(false));
+        assert!(!race.stop[0].load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_first_way_whole_does_not_end_it_and_it_is_still_judged() {
+        let race = Race::default();
+        (1..GROUND).for_each(|w| race.told(w, None));
+        for open in [40, 2, 0] {
+            race.told(0, Some(open));
+        }
+        race.told(0, None);
+        assert!(race.whole());
+        assert!(!race.stop[GROUND].load(Ordering::Relaxed));
+        race.told(GROUND, Some(41));
+        race.told(GROUND, Some(5));
+        assert!(!race.dropped()[GROUND]);
+        race.told(GROUND, Some(4));
+        assert!(race.dropped()[GROUND] && race.stop[GROUND].load(Ordering::Relaxed), "4 open where the first way has none");
+    }
+}
+
+#[cfg(test)]
 mod whole {
     use super::*;
 
@@ -2413,7 +2683,8 @@ mod whole {
             race.told(2, Some(*third));
         }
         assert_eq!(race.settle(&mut race.state.lock().unwrap()), Some(true));
-        assert!(race.stop.iter().all(|s| s.load(Ordering::Relaxed)), "the others are ended");
+        assert!(race.stop[..GROUND].iter().all(|s| s.load(Ordering::Relaxed)), "the others are ended");
+        assert!(!race.stop[GROUND].load(Ordering::Relaxed), "and not the way with the ground side kept");
         // And what they tell after that drops nothing.
         race.told(1, None);
         race.told(2, None);

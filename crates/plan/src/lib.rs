@@ -57,7 +57,8 @@ pub struct Plan {
     /// One sheet per copper layer, in the board's order.
     pub sheets: Vec<Sheet>,
     /// Layers a pour covers at least half of, unless every layer is: inner ones are closed to
-    /// strands (vias pass), outer ones cost more.
+    /// strands (vias pass), outer ones cost more. On two layers none, unless the board's
+    /// ground side is being kept ([`keep_ground`]).
     pub planes: Vec<usize>,
     /// The plane layers closed to strands because nothing on the board says what may cross
     /// them (owner, 2026-11-16: an inner layer one net mostly pours is solid unless stated
@@ -126,6 +127,68 @@ pub fn poured(board: &Board) -> Vec<f64> {
             if of > 0.0 { a / of } else { 0.0 }
         })
         .collect()
+}
+
+/// The side of a two-layer board that is its ground plane, if it has one: the one side whose
+/// pours are drawn over at least half of it ([`board::PLANE_SHARE`]), where the surface-mount
+/// pads are not on it (four in five of them on the other side, or the board has none: a board
+/// of through-hole parts poured on one side). With both sides poured, neither: such a board's
+/// designer uses both, and what keeping one whole gains is lost on the other (2026-12-10,
+/// the test set's 43 such boards that came out otherwise with one side kept: 171,720 mm² of
+/// pour left against 174,040 with neither kept and the designers' 173,834, in 648 pieces
+/// against 598, with 28 in 100 more vias; hbr-mk2's digital board came nearer its designer's
+/// and clock_lcdb4 further from it; the 41 poured on one side, 130,778 mm² against 120,513
+/// and the designers' 123,891, more on 40 of them and less on none). A board with
+/// such a side is one its designer routed on the other and crossed here only in short hops,
+/// so that the pour stays in one piece (owner, 2026-12-10, of the Game Boy test cartridge
+/// gb-hardware_GB-MBCTEST: its designer's board "preserves ground fill while ours breaks it
+/// up"; over the test set's 74 two-layer boards poured on one side the designers have 12.5 m
+/// of track on that side, and ours had 17.1 m).
+pub fn ground_side(board: &Board) -> Option<usize> {
+    if board.layers.len() != 2 {
+        return None;
+    }
+    // By the pours as drawn, not as filled: a pour nothing reaches yet has no fill on the
+    // bare board (pi-tin's display board, both sides poured with ground and every ground pad
+    // on the front: by the fills its front alone is poured, 2026-12-10).
+    let area = |p: &[board::Point]| (0..p.len()).map(|i| p[i].x as f64 * p[(i + 1) % p.len()].y as f64 - p[(i + 1) % p.len()].x as f64 * p[i].y as f64).sum::<f64>().abs() / 2.0;
+    let of = |s: &board::Shape| match s {
+        board::Shape::Polygon(p) => area(p),
+        _ => 0.0,
+    };
+    let bounds = space::bounds(board);
+    let whole = bounds.first().map_or(0.0, |o| area(o)) - bounds.iter().skip(1).map(|h| area(h)).sum::<f64>();
+    if whole <= 0.0 {
+        return None;
+    }
+    let poured: Vec<f64> = (0..2).map(|l| board.zone_areas.iter().filter(|z| z.net != 0 && z.layers & (1 << l) != 0).map(|z| of(&z.outline) - z.cutouts.iter().map(of).sum::<f64>()).sum::<f64>() / whole).collect();
+    // The side the parts are not on: a pour on the parts' own side is copper flooded round
+    // their tracks, and its designer routes through it (BMS-bq76940's evaluation board: front
+    // poured, 6 vias; with its front kept, 81 and the tracks on its bare back, 2026-12-10).
+    let pads = |l: usize| board.items().filter(|(_, i)| matches!(i.kind, Kind::Pad { .. }) && i.net != 0 && i.layers.count_ones() == 1 && i.on(l)).count();
+    let (front, back) = (pads(0), pads(1));
+    let clear = [4 * front < back || front + back == 0, 4 * back < front || front + back == 0];
+    match (poured[0] >= board::PLANE_SHARE, poured[1] >= board::PLANE_SHARE) {
+        (true, false) if clear[0] => Some(0),
+        (false, true) if clear[1] => Some(1),
+        _ => None,
+    }
+}
+
+/// Has a plan with nothing laid yet keep the board's ground side ([`ground_side`]): a strand
+/// there costs what one on a poured outer side of a board of more layers does
+/// ([`ON_A_POURED_SIDE`]), so a connection crosses it where it must and comes back. Whether
+/// the board has such a side. This is a wish and no rule: a board routed so is kept only
+/// where it comes out with no more open than without (`wire::route`), since on some boards
+/// the dear side costs connections (2026-11-22, lab `patches/back-plane-two-layers`).
+pub fn keep_ground(board: &Board, plan: &mut Plan) -> bool {
+    match ground_side(board) {
+        Some(side) => {
+            plan.planes = vec![side];
+            true
+        }
+        None => false,
+    }
 }
 
 /// A net's track width, mm: its class's, and no less than the rules let a track of it be.
