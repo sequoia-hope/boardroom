@@ -2168,6 +2168,9 @@ fn route_as(board: &Board, fan: Option<plan::Fan>, squeezed: bool, ground: bool,
         return Some((plan, drawing));
     }
     drawing = pour(board, &mut plan, drawing, &poured, &mut memo, &said, stop, &|open| told(Some(open)), squeezed);
+    if ground {
+        drawing = let_ground(board, &mut plan, drawing, &poured, &mut memo, &said, stop, &|open| told(Some(open)), squeezed);
+    }
     drawing = stitched(board, &plan, drawing, &poured);
     told(None);
     if stopped() {
@@ -2199,6 +2202,32 @@ fn route_as(board: &Board, fan: Option<plan::Fan>, squeezed: bool, ground: bool,
         (plan, drawing, short) = (other, redrawn, left);
     }
     Some((plan, drawing))
+}
+
+/// What a board routed with its ground side kept still has open is laid again with that side
+/// let to it at the price of the other, the rest staying where it is: a wire that cannot be
+/// drawn among the others on the crowded side runs on the ground side, and the board comes
+/// out whole with the rest of that side kept. The plan and drawing are left as they were
+/// where that leaves no fewer open. (gb-hardware_GB-CART256K-A, 2026-12-10: one data line
+/// not drawn with the back kept, so the board was the first way's, its back in six pieces of
+/// pour, 1,382 mm2; with this the back is in two, 2,251 mm2, its designer's 2,096 in one.
+/// The same again with the side still dear closes neither that board nor computie_Z80Proto.)
+#[allow(clippy::too_many_arguments)]
+fn let_ground(board: &Board, plan: &mut Plan, drawing: Drawing, poured: &[u32], memo: &mut chain::Memo, said: &dyn Fn(&str, &Plan, Option<&Drawing>), stop: &AtomicBool, told: &dyn Fn(usize), squeezed: bool) -> Drawing {
+    let was = open(board, plan, &drawing);
+    if was == 0 || plan.planes.is_empty() || stop.load(Ordering::Relaxed) {
+        return drawing;
+    }
+    let (kept, drawn) = (plan.clone(), drawing);
+    plan.planes.clear();
+    said(&format!("{was} open with the ground side kept: that side let to them"), plan, None);
+    let drawing = settle(board, plan, memo, said, stop, squeezed);
+    let drawing = pour(board, plan, drawing, poured, memo, said, stop, told, squeezed);
+    if open(board, plan, &drawing) >= was {
+        *plan = kept;
+        return drawn;
+    }
+    drawing
 }
 
 /// Plans and draws what the pours leave apart, and then what they leave apart once that is
