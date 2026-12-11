@@ -252,7 +252,9 @@ mod tests {
         let saver = super::Saver::new(&d.join("out"), &pcb, &text, &original, 600).unwrap();
         wire::route_watched(&bare, &|step| saver.step(step), &|_, _| ());
         let trace = std::fs::read_to_string(d.join("out/partial/trace.log")).unwrap();
-        assert!(trace.contains("written as partial/0001-first.kicad_pcb: 0 not done (no way, or not drawn); before the pours"), "{trace}");
+        // (Its number is as the ways come to their boards: the one with the ground side kept
+        // may be before it.)
+        assert!(trace.lines().any(|l| l.contains("first  written as partial/000") && l.contains("-first.kicad_pcb: 0 not done (no way, or not drawn); before the pours")), "{trace}");
         assert!(trace.contains("first  poured"), "{trace}");
         std::fs::remove_dir_all(&d).ok();
     }

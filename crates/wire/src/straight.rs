@@ -154,6 +154,13 @@ pub fn joined(work: &Board, mut lines: Vec<Line>) -> Vec<Line> {
 /// moved across a pour can cut a piece of it off), as many of them as do not, in the order
 /// they are made ([`holding`]).
 pub fn straight(board: &Board, plan: &Plan, drawing: &Drawing) -> (Drawing, usize) {
+    passed(board, plan, drawing, &on)
+}
+
+/// `drawing` with `pass` made over its wires as lines on the board, and how many changes that
+/// made; where all of them together leave a connection more open or a pad more short of
+/// spokes, as many of them as do not, in the order they are made ([`holding`]).
+pub(crate) fn passed(board: &Board, plan: &Plan, drawing: &Drawing, pass: &dyn Fn(&mut Board, &mut [Line], usize) -> usize) -> (Drawing, usize) {
     let made = |most: usize| -> (Drawing, usize) {
         let (mut work, new) = onto(board, plan, drawing);
         // `onto` puts in each wire's pieces in order before anything else.
@@ -165,7 +172,7 @@ pub fn straight(board: &Board, plan: &Plan, drawing: &Drawing) -> (Drawing, usiz
             at += n;
         }
         let mut lines = joined(&work, lines);
-        let done = on(&mut work, &mut lines, most);
+        let done = pass(&mut work, &mut lines, most);
         // Wires again: each stretch of a line that is of one wire's width, as that wire.
         let mut wires = Vec::new();
         for l in &lines {
@@ -255,7 +262,7 @@ fn run(work: &mut Board, lines: &mut [Line], l: usize, i: usize, n: usize) -> bo
 /// if all that is asked of it holds (see the module): whether it was drawn. The first new
 /// piece is as wide as the first old one and the last as the last; a piece between them, or
 /// one that stands for both, as the narrower of the two.
-fn put(work: &mut Board, line: &mut Line, i: usize, old: &[P], new: Vec<P>) -> bool {
+pub(crate) fn put(work: &mut Board, line: &mut Line, i: usize, old: &[P], new: Vec<P>) -> bool {
     let n = old.len() - 1;
     let pieces = line.pts.len() - 1;
     let (layer, net) = (line.layer, line.net);

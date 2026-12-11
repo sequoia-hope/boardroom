@@ -37,6 +37,7 @@ pub mod loose;
 pub mod polar;
 pub mod redraw;
 pub mod spare;
+pub mod spread;
 pub mod straight;
 
 use std::collections::HashMap;
@@ -1737,6 +1738,11 @@ pub fn route_watched(board: &Board, watch: &(dyn Fn(&Step) + Sync), crashed: &dy
     // Each wire straighter where it steps sideways for nothing that is there any more.
     let (drawing, _) = straight::straight(board, &plan, &drawing);
     said("straight", &plan, &drawing);
+    // Each piece that runs nearer other copper than it need, slid away from it where there is
+    // room; and straighter again, where that has left a step nothing asks for.
+    let (drawing, _) = spread::spread(board, &plan, &drawing);
+    let (drawing, _) = straight::straight(board, &plan, &drawing);
+    said("spread", &plan, &drawing);
     (plan, drawing)
 }
 
