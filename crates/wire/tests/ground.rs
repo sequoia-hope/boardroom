@@ -124,3 +124,42 @@ fn what_the_kept_ground_side_leaves_open_is_let_onto_it() {
     assert!(back(net("C")) < 6.0, "{} mm of C on the back", back(net("C")));
     assert!(back(net("A")) > 19.0, "{} mm of A on the back", back(net("A")));
 }
+
+/// Three pads of the ground net on the front, far apart, and nothing of it through the board:
+/// each goes down to the ground side by a via of its own beside it. The two on one side of
+/// the wall were joined pad to pad along the front, 17 mm of track (2026-12-11).
+#[test]
+fn each_pad_of_the_ground_net_goes_down_to_the_kept_side_beside_itself() {
+    let pad = |x: f64, y: f64| format!("(footprint \"G\" (layer \"F.Cu\") (at {x} {y}) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"GND\")))");
+    let at = [[3.0, 3.0], [12.0, 17.0], [27.0, 3.0]];
+    let board = board(&[pad(3.0, 3.0), pad(12.0, 17.0), pad(27.0, 3.0), ground("B.Cu")].concat());
+    assert_eq!(plan::ground_side(&board), Some(1));
+    let (plan, drawing) = wire::route(&board);
+    assert_eq!(wire::open(&board, &plan, &drawing), 0);
+    let ground: Vec<_> = plan.vias.iter().filter(|v| board.net_name(v.net) == "GND").collect();
+    assert_eq!(ground.len(), 3, "vias: {:?}", plan.vias);
+    for at in at {
+        assert!(ground.iter().any(|v| (v.at[0] - at[0]).hypot(v.at[1] - at[1]) < 3.0), "none beside {at:?}: {:?}", plan.vias);
+    }
+    let track: f64 = drawing.wires.iter().filter(|w| board.net_name(w.net) == "GND").map(|w| w.pts.windows(2).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1])).sum::<f64>()).sum();
+    assert!(track < 9.0, "{track} mm of ground track");
+}
+
+/// The ground side reached by a pin through the board, and two pads of the net on the front
+/// that the next connection joins to each other: the farther of them goes down beside itself
+/// too. It was joined to the nearer by 14 mm of track (2026-12-11).
+#[test]
+fn a_pad_the_ground_does_not_reach_goes_down_though_its_connection_is_to_another_such() {
+    let pad = |x: f64, y: f64| format!("(footprint \"G\" (layer \"F.Cu\") (at {x} {y}) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net 1 \"GND\")))");
+    let pin = "(footprint \"Q\" (layer \"F.Cu\") (at 2 2) (pad \"1\" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers \"*.Cu\" \"*.Mask\") (net 1 \"GND\")))";
+    let board = board(&[pin.to_string(), pad(12.0, 6.0), pad(4.0, 18.0), ground("B.Cu")].concat());
+    assert_eq!(plan::ground_side(&board), Some(1));
+    let (plan, drawing) = wire::route(&board);
+    assert_eq!(wire::open(&board, &plan, &drawing), 0);
+    let ground: Vec<_> = plan.vias.iter().filter(|v| board.net_name(v.net) == "GND").collect();
+    for at in [[12.0, 6.0], [4.0, 18.0]] {
+        assert!(ground.iter().any(|v| (v.at[0] - at[0]).hypot(v.at[1] - at[1]) < 3.0), "none beside {at:?}: {:?}", plan.vias);
+    }
+    let track: f64 = drawing.wires.iter().filter(|w| board.net_name(w.net) == "GND").map(|w| w.pts.windows(2).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1])).sum::<f64>()).sum();
+    assert!(track < 6.0, "{track} mm of ground track");
+}

@@ -997,6 +997,20 @@ fn left_by_pours(board: &Board, plan: &Plan, drawing: &Drawing, poured: &[u32]) 
             }
         }
     }
+    // The same on the side of a two-layer board kept as its ground ([`plan::keep_ground`])
+    // only: where a pad of the net that the pour does not reach may go down to it
+    // ([`own_way_down`]).
+    let kept: &[usize] = if with.layers.len() == 2 { &plan.planes } else { &[] };
+    let mut planes: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+    for &net in poured {
+        let list = planes.entry(net).or_default();
+        for (c, p) in spots.at.iter().enumerate() {
+            let cluster = kept.iter().find_map(|&l| pours.piece(net, l, nm(*p), r).and_then(|piece| cluster_of.get(&piece).copied()));
+            if let Some(cluster) = cluster {
+                list.push((c, cluster));
+            }
+        }
+    }
     // The pads of each cluster of copper, and each pad's middle.
     let middle = |id: ItemId| board.bbox(id).map(|b| board::Point::new((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2));
     let mut pads: HashMap<usize, Vec<(ItemId, board::Point)>> = HashMap::new();
@@ -1045,8 +1059,15 @@ fn left_by_pours(board: &Board, plan: &Plan, drawing: &Drawing, poured: &[u32]) 
     // way to join anything (CAL430FR, two layers: 5 open with such pieces taken for planes, 2
     // without). Not only the layers the plan takes for planes: a board poured on every layer
     // has none of those (the simple earring).
-    let inner: Vec<usize> = (1..with.layers.len().saturating_sub(1)).collect();
-    let bare_nets: Vec<u32> = if inner.is_empty() { Vec::new() } else { poured.iter().copied().filter(|&net| wants.iter().any(|w| w.net == net && w.into.is_empty())).collect() };
+    // The side of a two-layer board kept as its ground ([`plan::keep_ground`]) is one as well,
+    // for a net nothing of whose pour is reached yet: all of that side is pour, and where the
+    // net's pads are all on the other side nothing reaches it until a via does. Its pads were
+    // chained with tracks on the parts' side and the pour left joined to nothing
+    // (gb-hardware_GB-CART256K-A: 186 mm of ground track there, its designer's 37 mm and a
+    // via beside each pad; 2026-12-11).
+    let mut inner: Vec<usize> = (1..with.layers.len().saturating_sub(1)).collect();
+    inner.extend(kept.iter().copied());
+    let bare_nets: Vec<u32> = if inner.is_empty() { Vec::new() } else { poured.iter().copied().filter(|&net| wants.iter().any(|w| w.net == net && w.into.is_empty()) && !(!kept.is_empty() && stands.get(&net).is_some_and(|s| !s.is_empty()))).collect() };
     let islands = if bare_nets.is_empty() { None } else { Some(board::Pours::with_islands(&with)) };
     // (In the nets' order, not a hash map's: each net's root is given a connection of its own
     // below, and two as long as each other are laid in the order they are added in.)
@@ -1104,8 +1125,63 @@ fn left_by_pours(board: &Board, plan: &Plan, drawing: &Drawing, poured: &[u32]) 
             wants.push(own);
         }
     }
+    own_way_down(&mut wants, &planes, &|id| joined.cluster.get(&id).copied());
     wants.sort_by(|a, b| a.apart.total_cmp(&b.apart));
     (wants, joined.airlines.len())
+}
+
+/// A connection between two pads of a poured net neither of which the pour reaches is given
+/// the board's kept ground side to end in as well: the spots that stand in the piece of the
+/// net's pour there that the connections lead to (`planes`: each such spot, with the cluster
+/// that piece is part of), the connection turned to run toward it. Left as it was, such a
+/// connection is a track from pad to pad: a net's pads on the side without its pour were
+/// chained with tracks to the one of them that had a via, where a designer drops each to the
+/// ground beside itself (gb-hardware_GB-MBCTEST: 305 mm of ground and power track and 20
+/// vias, its designer's 66 mm and 39; 2026-12-11). The track to the next pad is still weighed
+/// against the via, so pads close together share one. Only into a kept ground side: a board
+/// whose pours are scraps between its tracks has none, and a via into a scrap is one KiCad's
+/// fill may not join (kinetoscope_microcontroller, 4 left open so); and into the inner planes
+/// of a board of more layers it shortened four test boards' poured nets by a third but left
+/// easy2350 with 4 open for 2 in one order of five, the vias in the way of signals still to
+/// lay (lab `patches/bus-2026-12-11`).
+fn own_way_down(wants: &mut [plan::Want], planes: &HashMap<u32, Vec<(usize, usize)>>, cluster: &dyn Fn(ItemId) -> Option<usize>) {
+    let mut nets: Vec<u32> = wants.iter().filter(|w| w.into.is_empty()).map(|w| w.net).collect();
+    nets.sort();
+    nets.dedup();
+    for net in nets {
+        let Some(stand) = planes.get(&net).filter(|s| !s.is_empty()) else { continue };
+        // Each cluster a plane's pour is part of leads to itself; each other, along the
+        // connections, to the one it is fewest connections from: how far, and which.
+        let mut leads: HashMap<usize, (usize, usize)> = stand.iter().map(|&(_, k)| (k, (0, k))).collect();
+        let of: Vec<usize> = (0..wants.len()).filter(|&i| wants[i].net == net).collect();
+        loop {
+            let mut grew = false;
+            for &i in &of {
+                let (Some(a), Some(b)) = (cluster(wants[i].from), cluster(wants[i].to)) else { continue };
+                match (leads.get(&a).copied(), leads.get(&b).copied()) {
+                    (Some((d, root)), None) => _ = leads.insert(b, (d + 1, root)),
+                    (None, Some((d, root))) => _ = leads.insert(a, (d + 1, root)),
+                    _ => continue,
+                }
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+        }
+        for &i in &of {
+            let w = &mut wants[i];
+            if !w.into.is_empty() {
+                continue;
+            }
+            let (Some(&(a, _)), Some(&(b, _))) = (cluster(w.from).and_then(|c| leads.get(&c)), cluster(w.to).and_then(|c| leads.get(&c))) else { continue };
+            if a < b {
+                (w.from, w.to) = (w.to, w.from);
+            }
+            let Some(&(_, root)) = cluster(w.to).and_then(|c| leads.get(&c)) else { continue };
+            w.into = stand.iter().filter(|(_, k)| *k == root).map(|(c, _)| *c).collect();
+        }
+    }
 }
 
 /// How many connections are still open with `drawing` on the board and the pours filled round
